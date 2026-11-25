@@ -1,20 +1,18 @@
-//! The local AI helpers: the daemon is the only caller of the `apfel` CLI (Apple's on-device
-//! model). It runs one process per call, one call at a time, with a timeout, never puts message
-//! or memory text on the command line, caches results by thread version and writes one log line
-//! and one audit record per call, with fixed labels and numbers only.
+//! The local AI helpers: the daemon is the only caller of the local model ([Ollama](crate::ollama),
+//! nothing leaves the machine). It runs one request at a time, with a timeout, never puts message
+//! or memory text on a command line, caches results by thread version and writes one log line and
+//! one audit record per call, with fixed labels and numbers only.
 //!
 //! Three tools: `draft` and `todo` (background, only for mail and chats from approved senders, only when the
 //! machine has room) and `rewrite` (the human asked, always runs).
 
 use std::collections::HashMap;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use haste_core::ai::{
     self, AiOutcome, GateDecision, GateLimits, Memory, PassedMemory, Pressure, PromptParts,
@@ -27,6 +25,7 @@ use haste_core::time::now_secs;
 use haste_proto::{AiMemoryView, AiState, ErrorCode, Response};
 use serde::Deserialize;
 
+use crate::ollama::Ollama;
 use crate::prompts::PromptStore;
 use crate::state::State;
 
@@ -34,48 +33,45 @@ use crate::state::State;
 // CONSTANTS (tune here)
 
 /// Calls waiting at most; a job that finds the queue full is not queued.
-pub const APFEL_QUEUE_DEPTH: usize = 8;
-/// A call running longer than this is killed (outcome `timeout`).
-pub const APFEL_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+pub const AI_QUEUE_DEPTH: usize = 8;
 /// Background jobs run only below this one-minute load per core.
-pub const APFEL_MAX_LOAD_PER_CORE: f64 = 0.5;
-/// Background jobs run only with at least this much free memory (MB).
-pub const APFEL_MIN_FREE_MB: u64 = 4096;
-/// Largest prompt (tokens, as `apfel --count-tokens` counts) a call may send. The on-device model
-/// has a 4096-token window and the answer needs room.
-pub const APFEL_PROMPT_TOKEN_BUDGET: usize = 2500;
+pub const AI_MAX_LOAD_PER_CORE: f64 = 0.5;
+/// Background jobs (and every call) need at least this much free memory (MB): the model is
+/// about 3.3 GB and must sit next to what is running.
+pub const AI_MIN_FREE_MB: u64 = 8192;
+/// Largest prompt (estimated tokens) a call may send. The model gets a 4096-token window and
+/// the answer needs room.
+pub const AI_PROMPT_TOKEN_BUDGET: usize = 2500;
+/// Characters per token when the budget is estimated (Hungarian is on the dense side).
+const CHARS_PER_TOKEN: usize = 3;
 /// Most tokens the model may answer with.
-pub const APFEL_MAX_ANSWER_TOKENS: u32 = 600;
+pub const AI_MAX_ANSWER_TOKENS: u32 = 600;
 /// Cached results older than this are deleted (seconds).
 pub const AI_RESULT_RETENTION_SECS: i64 = 14 * 86_400;
 /// How often the background jobs are looked at.
-pub const APFEL_TICK: Duration = Duration::from_secs(30);
+pub const AI_TICK: Duration = Duration::from_secs(30);
 /// A gated job is tried again after this long (seconds).
 pub const GATED_RETRY_SECS: i64 = 300;
 /// A job still waiting after this long is dropped (seconds).
 pub const JOB_MAX_AGE_SECS: i64 = 86_400;
-/// How long `--count-tokens` and `--model-info` may take.
-pub const APFEL_QUICK_TIMEOUT: Duration = Duration::from_secs(15);
 /// The settings file in the data directory.
-pub const APFEL_SETTINGS_FILE: &str = "apfel.json";
-/// Where `apfel` is unless the settings say otherwise.
-pub const APFEL_DEFAULT_PATH: &str = "/opt/homebrew/bin/apfel";
-/// Folder (in the run directory) for prompt files and the schema; mode 0700.
-const APFEL_RUN_SUBDIR: &str = "apfel";
-const TODO_SCHEMA_FILE: &str = "todo.schema.json";
+pub const AI_SETTINGS_FILE: &str = "ai.json";
+/// The model unless the settings say otherwise.
+pub const AI_DEFAULT_MODEL: &str = "gemma3:4b";
+/// Where `ollama` is unless the settings say otherwise.
+pub const AI_DEFAULT_PATH: &str = "/opt/homebrew/bin/ollama";
 /// Longest message body put into a prompt (characters), so one huge mail cannot dominate.
 const MESSAGE_CHARS: usize = 3000;
-/// The most output read back from the process.
-const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
 
 // ---------------------------------------------------------------------------------------------
 // Settings
 
-/// `apfel.json`: off unless it says `"enabled": true`.
+/// `ai.json`: off unless it says `"enabled": true`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
+    pub model: String,
     pub path: String,
     pub max_load_per_core: f64,
     pub min_free_mb: u64,
@@ -86,10 +82,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            path: APFEL_DEFAULT_PATH.to_owned(),
-            max_load_per_core: APFEL_MAX_LOAD_PER_CORE,
-            min_free_mb: APFEL_MIN_FREE_MB,
-            prompt_token_budget: APFEL_PROMPT_TOKEN_BUDGET,
+            model: AI_DEFAULT_MODEL.to_owned(),
+            path: AI_DEFAULT_PATH.to_owned(),
+            max_load_per_core: AI_MAX_LOAD_PER_CORE,
+            min_free_mb: AI_MIN_FREE_MB,
+            prompt_token_budget: AI_PROMPT_TOKEN_BUDGET,
         }
     }
 }
@@ -98,7 +95,7 @@ impl Settings {
     /// Read the settings; a missing or broken file means the defaults (disabled).
     #[must_use]
     pub fn load(data_dir: &Path) -> Self {
-        fs::read_to_string(data_dir.join(APFEL_SETTINGS_FILE))
+        fs::read_to_string(data_dir.join(AI_SETTINGS_FILE))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
@@ -156,7 +153,7 @@ pub enum Enqueued {
     Added,
     /// The same job (tool, thread, version) was already waiting.
     Duplicate,
-    /// The queue holds [`APFEL_QUEUE_DEPTH`] jobs.
+    /// The queue holds [`AI_QUEUE_DEPTH`] jobs.
     Full,
 }
 
@@ -173,7 +170,7 @@ impl JobQueue {
         }) {
             return Enqueued::Duplicate;
         }
-        if self.jobs.len() >= APFEL_QUEUE_DEPTH {
+        if self.jobs.len() >= AI_QUEUE_DEPTH {
             return Enqueued::Full;
         }
         self.jobs.push(Job {
@@ -225,7 +222,7 @@ impl JobQueue {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Running apfel
+// Running the model
 
 /// What goes to the model: a system prompt and the user text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,21 +231,21 @@ pub struct Prompt {
     pub user: String,
 }
 
-/// The result of one `apfel` process.
+/// The result of one model call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallResult {
     pub outcome: AiOutcome,
     pub text: String,
 }
 
-/// The seam between the daemon and the CLI, so tests never start a real model.
+/// The seam between the daemon and the model, so tests never start a real one.
 pub trait Runner: Send + Sync {
-    /// Whether the model can run (`apfel --model-info`).
+    /// Whether the model can run.
     fn available(&self) -> bool;
-    /// Tokens of `text`, or `None` when they could not be counted.
+    /// Tokens of `text` (an estimate), or `None` when they could not be counted.
     fn count_tokens(&self, text: &str) -> Option<usize>;
-    /// Run the model. `schema` is a JSON Schema file for structured output.
-    fn complete(&self, prompt: &Prompt, schema: Option<&Path>, max_tokens: u32) -> CallResult;
+    /// Run the model. `schema` is a JSON Schema for structured output.
+    fn complete(&self, prompt: &Prompt, schema: Option<&str>, max_tokens: u32) -> CallResult;
 }
 
 /// Reads the machine's load and memory.
@@ -256,214 +253,45 @@ pub trait Sampler: Send + Sync {
     fn sample(&self) -> Sample;
 }
 
-/// Why a child process gave no exit code.
-#[derive(Debug, PartialEq, Eq)]
-enum RunError {
-    Spawn,
-    Timeout,
+/// The real thing: a local Ollama, started for the call and stopped after it.
+pub struct OllamaRunner {
+    ollama: Ollama,
 }
 
-/// Run `program`, feed `stdin_text`, return the exit code and the output (at most
-/// [`MAX_OUTPUT_BYTES`]). The child is killed after `timeout`.
-fn run_process(
-    program: &Path,
-    args: &[String],
-    stdin_text: &str,
-    timeout: Duration,
-) -> Result<(Option<i32>, String), RunError> {
-    run_process_err(program, args, stdin_text, timeout).map(|(code, out, _)| (code, out))
-}
-
-/// [`run_process`] that also returns the start of what the process wrote to stderr (its error
-/// message; used only to recognise a known cause, never logged).
-fn run_process_err(
-    program: &Path,
-    args: &[String],
-    stdin_text: &str,
-    timeout: Duration,
-) -> Result<(Option<i32>, String, String), RunError> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| RunError::Spawn)?;
-    let input = stdin_text.to_owned().into_bytes();
-    let err_reader = child.stderr.take().map(|stderr| {
-        std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = stderr.take(512).read_to_end(&mut out);
-            out
-        })
-    });
-    let writer = child.stdin.take().map(|mut stdin| {
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-        })
-    });
-    let reader = child.stdout.take().map(|stdout| {
-        std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = stdout.take(MAX_OUTPUT_BYTES).read_to_end(&mut out);
-            out
-        })
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(RunError::Spawn);
-            }
-        }
-    };
-    if let Some(w) = writer {
-        let _ = w.join();
-    }
-    let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
-    let err = err_reader
-        .and_then(|r| r.join().ok())
-        .map(|e| String::from_utf8_lossy(&e).into_owned())
-        .unwrap_or_default();
-    match status {
-        Some(status) => Ok((
-            status.code(),
-            String::from_utf8_lossy(&out).into_owned(),
-            err,
-        )),
-        None => Err(RunError::Timeout),
-    }
-}
-
-/// A file with a prompt in it, mode 0600 in a 0700 folder, removed when dropped (so on every
-/// outcome, including a timeout or a panic).
-struct TempFile(PathBuf);
-
-impl TempFile {
-    fn create(dir: &Path, contents: &str) -> std::io::Result<Self> {
-        ensure_private_dir(dir)?;
-        let name = format!(
-            "prompt-{}-{}",
-            std::process::id(),
-            haste_core::auth::new_id()
-        );
-        let path = dir.join(name);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        file.write_all(contents.as_bytes())?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)
-}
-
-/// The real thing: the `apfel` binary.
-pub struct ProcessRunner {
-    path: PathBuf,
-    dir: PathBuf,
-}
-
-impl ProcessRunner {
+impl OllamaRunner {
     #[must_use]
-    pub fn new(path: &str, run_dir: &Path) -> Self {
+    pub fn new(settings: &Settings) -> Self {
         Self {
-            path: PathBuf::from(path),
-            dir: run_dir.join(APFEL_RUN_SUBDIR),
+            ollama: Ollama::new(&settings.path, &settings.model),
         }
     }
 }
 
-impl Runner for ProcessRunner {
+impl Runner for OllamaRunner {
     fn available(&self) -> bool {
-        run_process(
-            &self.path,
-            &["--model-info".to_owned()],
-            "",
-            APFEL_QUICK_TIMEOUT,
-        )
-        .is_ok_and(|(code, out)| code == Some(0) && out.contains("available:  yes"))
+        self.ollama.installed()
     }
 
     fn count_tokens(&self, text: &str) -> Option<usize> {
-        let args = ["--count-tokens".to_owned(), "-q".to_owned()];
-        let (code, out) = run_process(&self.path, &args, text, APFEL_QUICK_TIMEOUT).ok()?;
-        if code != Some(0) {
-            return None;
-        }
-        // "123/3584 tokens (fits)"
-        out.lines()
-            .rev()
-            .find_map(|l| l.trim().split('/').next()?.trim().parse::<usize>().ok())
+        Some(text.chars().count().div_ceil(CHARS_PER_TOKEN))
     }
 
-    fn complete(&self, prompt: &Prompt, schema: Option<&Path>, max_tokens: u32) -> CallResult {
+    fn complete(&self, prompt: &Prompt, schema: Option<&str>, max_tokens: u32) -> CallResult {
         let fail = |outcome| CallResult {
             outcome,
             text: String::new(),
         };
-        // The system prompt goes through a private file, the user text through stdin: nothing
-        // from a message or a memory is ever an argument of the process.
-        let Ok(system_file) = TempFile::create(&self.dir, &prompt.system) else {
-            return fail(AiOutcome::Error);
+        let Some(session) = self.ollama.session() else {
+            log::warn("ai", "ollama_unavailable", &[]);
+            return fail(AiOutcome::Unavailable);
         };
-        let mut args = vec![
-            "-q".to_owned(),
-            "--system-file".to_owned(),
-            system_file.0.to_string_lossy().into_owned(),
-            "--max-tokens".to_owned(),
-            max_tokens.to_string(),
-        ];
-        if let Some(schema) = schema {
-            args.push("--schema".to_owned());
-            args.push(schema.to_string_lossy().into_owned());
-        }
-        match run_process_err(&self.path, &args, &prompt.user, APFEL_CALL_TIMEOUT) {
-            Ok((Some(0), text, _)) => CallResult {
+        // the session (and a server started for it) ends when this call returns
+        match session.complete(&prompt.system, &prompt.user, schema, max_tokens) {
+            Ok(text) => CallResult {
                 outcome: AiOutcome::Ok,
                 text,
             },
-            // the on-device model does not read every language (Hungarian is not one): asking
-            // again changes nothing; the caller may translate and ask again
-            Ok((Some(1), _, err)) if err.to_lowercase().contains("unsupported language") => {
-                fail(AiOutcome::UnsupportedLanguage)
-            }
-            Ok((Some(code), _, _)) => {
-                let outcome = AiOutcome::from_exit_code(code);
-                if outcome == AiOutcome::Error {
-                    // an exit code no mapping knows: the number is the only clue (no text)
-                    log::warn("apfel", "exit_code", &[log::n("code", code)]);
-                }
-                fail(outcome)
-            }
-            Ok((None, _, _)) => {
-                log::warn("apfel", "killed_by_signal", &[]);
-                fail(AiOutcome::Error)
-            }
-            Err(RunError::Timeout) => fail(AiOutcome::Timeout),
-            Err(RunError::Spawn) => fail(AiOutcome::Unavailable),
+            Err(outcome) => fail(outcome),
         }
     }
 }
@@ -472,9 +300,10 @@ impl Runner for ProcessRunner {
 pub struct SystemSampler;
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
-    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-    let (code, out) = run_process(Path::new(program), &args, "", Duration::from_secs(5)).ok()?;
-    (code == Some(0)).then_some(out)
+    let out = Command::new(program).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 impl Sampler for SystemSampler {
@@ -538,9 +367,8 @@ fn parse_pressure(text: &str) -> Option<Pressure> {
 // ---------------------------------------------------------------------------------------------
 // The service held in the daemon state
 
-pub struct Apfel {
+pub struct LocalAi {
     data_dir: PathBuf,
-    run_dir: PathBuf,
     settings: RwLock<(Settings, Option<SystemTime>)>,
     runner: RwLock<Arc<dyn Runner>>,
     sampler: RwLock<Arc<dyn Sampler>>,
@@ -549,22 +377,21 @@ pub struct Apfel {
     call_lock: Mutex<()>,
     /// Rewrites waiting for the model; background jobs yield while it is above zero.
     interactive_waiting: AtomicUsize,
-    /// `apfel` cannot run; set once, cleared when the settings file changes.
+    /// The model cannot run; set once, cleared when the settings file changes.
     unavailable: AtomicBool,
     checked: AtomicBool,
     last_memory_warnings: Mutex<Vec<String>>,
     prompts: PromptStore,
 }
 
-impl Apfel {
+impl LocalAi {
     #[must_use]
-    pub fn new(data_dir: &Path, run_dir: &Path) -> Self {
+    pub fn new(data_dir: &Path) -> Self {
         let settings = Settings::load(data_dir);
-        let runner: Arc<dyn Runner> = Arc::new(ProcessRunner::new(&settings.path, run_dir));
+        let runner: Arc<dyn Runner> = Arc::new(OllamaRunner::new(&settings));
         let stamp = settings_stamp(data_dir);
         Self {
             data_dir: data_dir.to_path_buf(),
-            run_dir: run_dir.to_path_buf(),
             settings: RwLock::new((settings, stamp)),
             runner: RwLock::new(runner),
             sampler: RwLock::new(Arc::new(SystemSampler)),
@@ -608,7 +435,7 @@ impl Apfel {
 
     fn runner(&self) -> Arc<dyn Runner> {
         self.runner.read().map_or_else(
-            |_| Arc::new(ProcessRunner::new(APFEL_DEFAULT_PATH, &self.run_dir)) as Arc<dyn Runner>,
+            |_| Arc::new(OllamaRunner::new(&Settings::default())) as Arc<dyn Runner>,
             |r| Arc::clone(&r),
         )
     }
@@ -620,7 +447,7 @@ impl Apfel {
         )
     }
 
-    /// Whether the helpers are switched on and `apfel` can run.
+    /// Whether the helpers are switched on and the model can run.
     #[must_use]
     pub fn usable(&self) -> bool {
         self.settings().enabled && !self.unavailable.load(Ordering::SeqCst)
@@ -635,7 +462,7 @@ impl Apfel {
         }
         let settings = Settings::load(&self.data_dir);
         if let Ok(mut slot) = self.runner.write() {
-            *slot = Arc::new(ProcessRunner::new(&settings.path, &self.run_dir));
+            *slot = Arc::new(OllamaRunner::new(&settings));
         }
         if let Ok(mut slot) = self.settings.write() {
             *slot = (settings, stamp);
@@ -650,25 +477,13 @@ impl Apfel {
             return false;
         }
         if !self.checked.swap(true, Ordering::SeqCst) {
-            let dir = self.run_dir.join(APFEL_RUN_SUBDIR);
             self.prompts.ensure_defaults();
-            let schema_ok = ensure_private_dir(&dir).is_ok()
-                && write_private(&dir.join(TODO_SCHEMA_FILE), ai::TODO_SCHEMA).is_ok();
-            if !schema_ok || !self.runner().available() {
+            if !self.runner().available() {
                 self.unavailable.store(true, Ordering::SeqCst);
-                log::warn("apfel", "unavailable", &[]);
+                log::warn("ai", "unavailable", &[]);
             }
         }
         !self.unavailable.load(Ordering::SeqCst)
-    }
-
-    fn schema_path(&self) -> PathBuf {
-        self.run_dir.join(APFEL_RUN_SUBDIR).join(TODO_SCHEMA_FILE)
-    }
-
-    /// The Hungarian translator, when `translate.json` asks for one.
-    fn translator(&self) -> Option<crate::translate::Translator> {
-        crate::translate::Translator::load(&self.data_dir)
     }
 
     fn queue_depth(&self) -> usize {
@@ -677,19 +492,9 @@ impl Apfel {
 }
 
 fn settings_stamp(data_dir: &Path) -> Option<SystemTime> {
-    fs::metadata(data_dir.join(APFEL_SETTINGS_FILE))
+    fs::metadata(data_dir.join(AI_SETTINGS_FILE))
         .and_then(|m| m.modified())
         .ok()
-}
-
-fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(contents.as_bytes())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -841,13 +646,13 @@ fn label(m: &Message) -> String {
 fn memories_for(state: &State, ctx: &Ctx) -> Vec<PassedMemory> {
     let (memories, warnings): (Vec<Memory>, Vec<String>) =
         ai::load_memories(&state.config.data_dir.join(ai::MEMORIES_DIR));
-    if let Ok(mut last) = state.apfel.last_memory_warnings.lock() {
+    if let Ok(mut last) = state.local_ai.last_memory_warnings.lock() {
         if *last != warnings {
             for w in &warnings {
                 // file names and fixed reasons only
                 log::event(
                     log::Level::Warn,
-                    "apfel",
+                    "ai",
                     "memory_warning",
                     &[log::d("detail", w)],
                 );
@@ -985,7 +790,7 @@ fn record_call(state: &State, r: &CallRecord) {
     } else {
         log::Level::Warn
     };
-    log::event(level, "apfel", "call", &call_fields(r));
+    log::event(level, "ai", "call", &call_fields(r));
     state.audit(
         "human",
         "ai.call",
@@ -1002,88 +807,51 @@ fn answered(thread: &Ctx, tool: Tool) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Translation fallback
 
-/// What the local model is told when `apfel` cannot read the thread's language.
-const OLLAMA_NOTE: &str = "\n\nThe chat is in Hungarian, possibly without accents. Write your \
-    answer in Hungarian too (informal, correct spelling with all accents), except where the \
-    instructions ask for fixed English words or JSON keys.";
+/// Added to every system prompt: the thread may be in Hungarian (or any language).
+const LANGUAGE_NOTE: &str = "\n\nAnswer in the language of the latest message. If it is \
+    Hungarian (possibly written without accents), write informal Hungarian with correct spelling \
+    and all accents. Keep any fixed English words or JSON keys the instructions ask for.";
 
-/// Build, fit and run one prompt. When `apfel` does not read the language and the local Ollama
-/// fallback is set up (`translate.json`) with enough free memory, the Ollama model answers.
+/// Build, fit and run one prompt on the local model, when the machine has the free memory.
 fn complete_prompt(
-    apfel: &Apfel,
+    local: &LocalAi,
     parts: PromptParts,
     build: &dyn Fn(&PromptParts) -> Prompt,
-    schema: Option<&Path>,
+    schema: Option<&str>,
     tool: Tool,
 ) -> CallResult {
-    let runner = apfel.runner();
-    let runner = runner.as_ref();
-    let budget = apfel.settings().prompt_token_budget;
-    let run = |parts: PromptParts, note: &str| -> Result<Prompt, AiOutcome> {
-        let with_note = |p: &PromptParts| {
-            let mut prompt = build(p);
-            prompt.system.push_str(note);
-            prompt
-        };
-        fit(runner, parts, budget, &with_note)
-    };
-    let first = match run(parts.clone(), "") {
-        Ok(prompt) => runner.complete(&prompt, schema, APFEL_MAX_ANSWER_TOKENS),
-        Err(outcome) => CallResult {
-            outcome,
-            text: String::new(),
-        },
-    };
-    if first.outcome != AiOutcome::UnsupportedLanguage {
-        return first;
-    }
-    let Some(local) = apfel.translator() else {
-        return first;
-    };
     let fail = |outcome| CallResult {
         outcome,
         text: String::new(),
     };
-    if !local.memory_allows(apfel.sampler().sample().free_mb) {
-        log::info("apfel", "ollama_gated", &[]);
-        return fail(AiOutcome::Gated);
-    }
-    let prompt = match run(parts, OLLAMA_NOTE) {
+    let runner = local.runner();
+    let budget = local.settings().prompt_token_budget;
+    let with_note = |p: &PromptParts| {
+        let mut prompt = build(p);
+        prompt.system.push_str(LANGUAGE_NOTE);
+        prompt
+    };
+    let prompt = match fit(runner.as_ref(), parts, budget, &with_note) {
         Ok(prompt) => prompt,
         Err(outcome) => return fail(outcome),
     };
-    let timer = log::Timer::start();
-    let Some(session) = local.session() else {
-        log::warn("apfel", "ollama_unavailable", &[]);
-        return fail(AiOutcome::Unavailable);
-    };
-    let schema_text = schema.and_then(|p| std::fs::read_to_string(p).ok());
-    let answer = session.complete(&prompt.system, &prompt.user, schema_text.as_deref());
-    drop(session);
-    let result = match answer {
-        // a TODO must pass the same validation as an `apfel` one; a draft just must not be empty
-        Some(text) if tool != Tool::Todo || ai::parse_todo(&text).is_ok() => CallResult {
-            outcome: AiOutcome::Ok,
-            text,
-        },
-        _ => fail(AiOutcome::Error),
-    };
-    log::info(
-        "apfel",
-        "ollama_answered",
-        &[
-            log::l("tool", tool.label()),
-            log::n("duration_ms", timer.ms()),
-            log::l("outcome", result.outcome.as_str()),
-        ],
-    );
-    result
+    // the model must fit next to what is running, for a rewrite you asked for too
+    if local
+        .sampler()
+        .sample()
+        .free_mb
+        .map_or(true, |f| f < local.settings().min_free_mb)
+    {
+        log::info("ai", "gated_memory", &[log::l("tool", tool.label())]);
+        return fail(AiOutcome::Gated);
+    }
+    runner.complete(&prompt, schema, AI_MAX_ANSWER_TOKENS)
 }
 
 /// Run one background job now (the gate was already passed). Returns without storing anything
 /// when the thread went away or the result is already cached.
 fn run_job(state: &State, job: &Job, sample: Sample) {
-    let apfel = &state.apfel;
+    let local = &state.local_ai;
     let Some(ctx) = load_ctx(state, &job.thread_id) else {
         return;
     };
@@ -1111,19 +879,19 @@ fn run_job(state: &State, job: &Job, sample: Sample) {
         latest: clip(&ctx.messages[latest].body_text),
         memories: memories.iter().map(|m| m.text.clone()).collect(),
     };
-    let Ok(_guard) = apfel.call_lock.lock() else {
+    let Ok(_guard) = local.call_lock.lock() else {
         return;
     };
     let timer = log::Timer::start();
     let now = now_secs();
-    let prompts = &apfel.prompts;
+    let prompts = &local.prompts;
     let chat = ctx.chat;
     let build: Box<dyn Fn(&PromptParts) -> Prompt + '_> = match job.tool {
         Tool::Todo => Box::new(move |p| todo_prompt(p, now, chat, prompts)),
         _ => Box::new(move |p| draft_prompt(p, chat, prompts)),
     };
-    let schema = (job.tool == Tool::Todo).then(|| apfel.schema_path());
-    let result = complete_prompt(apfel, parts, build.as_ref(), schema.as_deref(), job.tool);
+    let schema = (job.tool == Tool::Todo).then_some(ai::TODO_SCHEMA);
+    let result = complete_prompt(local, parts, build.as_ref(), schema, job.tool);
     let (outcome, payload) = finish(job.tool, result);
     if outcome.is_cacheable() {
         let _ = state
@@ -1137,7 +905,7 @@ fn run_job(state: &State, job: &Job, sample: Sample) {
             thread_id: job.thread_id.clone(),
             outcome,
             duration_ms: timer.ms(),
-            queue_depth: apfel.queue_depth(),
+            queue_depth: local.queue_depth(),
             sample,
         },
     );
@@ -1175,24 +943,24 @@ fn finish(tool: Tool, result: CallResult) -> (AiOutcome, String) {
 /// One pass over the waiting background jobs: reload the settings, take the due jobs and run
 /// those the gate lets through; the others wait another [`GATED_RETRY_SECS`].
 pub fn tick(state: &State) {
-    let apfel = &state.apfel;
-    apfel.reload_settings();
-    if !apfel.ensure_ready() {
+    let local = &state.local_ai;
+    local.reload_settings();
+    if !local.ensure_ready() {
         // nothing runs; jobs queued before the helpers went away stay until they expire
         return;
     }
     let now = now_secs();
-    let due = apfel
+    let due = local
         .queue
         .lock()
         .map(|mut q| q.take_due(now))
         .unwrap_or_default();
     for job in due {
-        let sample = apfel.sampler().sample();
-        let decision = ai::resource_gate(&sample, &apfel.settings().limits());
-        let yield_to_human = apfel.interactive_waiting.load(Ordering::SeqCst) > 0;
+        let sample = local.sampler().sample();
+        let decision = ai::resource_gate(&sample, &local.settings().limits());
+        let yield_to_human = local.interactive_waiting.load(Ordering::SeqCst) > 0;
         if decision != GateDecision::Run || yield_to_human {
-            if let Ok(mut q) = apfel.queue.lock() {
+            if let Ok(mut q) = local.queue.lock() {
                 q.reschedule(job.clone(), now);
             }
             record_gated(state, &job, sample);
@@ -1208,16 +976,16 @@ fn record_gated(state: &State, job: &Job, sample: Sample) {
         thread_id: job.thread_id.clone(),
         outcome: AiOutcome::Gated,
         duration_ms: 0,
-        queue_depth: state.apfel.queue_depth(),
+        queue_depth: state.local_ai.queue_depth(),
         sample,
     };
     // a gated attempt is logged but is not a call, so it has no audit record
-    log::event(log::Level::Info, "apfel", "call", &call_fields(&r));
+    log::event(log::Level::Info, "ai", "call", &call_fields(&r));
 }
 
 /// Run [`tick`] forever.
 pub async fn tick_loop(state: Arc<State>) {
-    let mut ticker = tokio::time::interval(APFEL_TICK);
+    let mut ticker = tokio::time::interval(AI_TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
@@ -1246,7 +1014,7 @@ fn err(code: ErrorCode, msg: &str) -> Response {
 fn log_suggest(decision: &'static str, tool: &'static str, thread_id: &str, channel: &str) {
     log::event(
         log::Level::Info,
-        "apfel",
+        "ai",
         "suggest",
         &[
             log::l("decision", decision),
@@ -1258,15 +1026,15 @@ fn log_suggest(decision: &'static str, tool: &'static str, thread_id: &str, chan
 }
 
 pub fn suggestion_get(state: &State, thread_id: &str) -> Response {
-    let apfel = &state.apfel;
-    apfel.reload_settings();
+    let local = &state.local_ai;
+    local.reload_settings();
     let unavailable = Response::AiSuggestion {
         draft_state: AiState::Unavailable,
         draft: None,
         todo_state: AiState::Unavailable,
         todo: None,
     };
-    if !apfel.usable() {
+    if !local.usable() {
         log_suggest("off", "all", thread_id, "");
         return unavailable;
     }
@@ -1310,7 +1078,7 @@ pub fn suggestion_get(state: &State, thread_id: &str) -> Response {
                 (AiState::None, None)
             }
             None => {
-                let queued = apfel
+                let queued = local
                     .queue
                     .lock()
                     .map(|mut q| q.enqueue(tool, thread_id, ctx.thread.version, now))
@@ -1388,8 +1156,8 @@ pub fn rewrite(
     mode: RewriteMode,
     instruction: Option<&str>,
 ) -> Response {
-    let apfel = &state.apfel;
-    apfel.reload_settings();
+    let local = &state.local_ai;
+    local.reload_settings();
     let result = |outcome, text| Response::AiRewritten { outcome, text };
     if draft.trim().is_empty() {
         return err(ErrorCode::Validation, "the draft is empty");
@@ -1401,14 +1169,14 @@ pub fn rewrite(
     if custom.chars().count() > ai::INSTRUCTION_MAX {
         return err(ErrorCode::Validation, "the instruction is too long");
     }
-    let instruction = apfel.prompts.instruction(mode, custom);
+    let instruction = local.prompts.instruction(mode, custom);
     if instruction.is_empty() {
         return err(ErrorCode::Validation, "the instruction is empty");
     }
     let Some(ctx) = load_ctx(state, thread_id) else {
         return err(ErrorCode::NotFound, "thread not found");
     };
-    if !apfel.usable() || !apfel.ensure_ready() {
+    if !local.usable() || !local.ensure_ready() {
         return result(AiOutcome::Unavailable, None);
     }
     let memories = memories_for(state, &ctx);
@@ -1422,16 +1190,16 @@ pub fn rewrite(
         memories: memories.iter().map(|m| m.text.clone()).collect(),
     };
     // in front of the background jobs: they yield while a rewrite waits
-    apfel.interactive_waiting.fetch_add(1, Ordering::SeqCst);
-    let guard = apfel.call_lock.lock();
-    apfel.interactive_waiting.fetch_sub(1, Ordering::SeqCst);
+    local.interactive_waiting.fetch_add(1, Ordering::SeqCst);
+    let guard = local.call_lock.lock();
+    local.interactive_waiting.fetch_sub(1, Ordering::SeqCst);
     let Ok(_guard) = guard else {
         return result(AiOutcome::Error, None);
     };
     let timer = log::Timer::start();
-    let sample = apfel.sampler().sample();
-    let build = |p: &PromptParts| rewrite_prompt(p, &instruction, &apfel.prompts);
-    let call = complete_prompt(apfel, parts, &build, None, Tool::Rewrite);
+    let sample = local.sampler().sample();
+    let build = |p: &PromptParts| rewrite_prompt(p, &instruction, &local.prompts);
+    let call = complete_prompt(local, parts, &build, None, Tool::Rewrite);
     let (outcome, text) = finish(Tool::Rewrite, call);
     record_call(
         state,
@@ -1440,7 +1208,7 @@ pub fn rewrite(
             thread_id: thread_id.to_owned(),
             outcome,
             duration_ms: timer.ms(),
-            queue_depth: apfel.queue_depth(),
+            queue_depth: local.queue_depth(),
             sample,
         },
     );
@@ -1472,7 +1240,7 @@ mod tests {
     #[test]
     fn the_queue_holds_at_most_eight_jobs() {
         let mut q = JobQueue::default();
-        for i in 0..APFEL_QUEUE_DEPTH {
+        for i in 0..AI_QUEUE_DEPTH {
             assert_eq!(
                 q.enqueue(Tool::Draft, &format!("t{i}"), 1, 0),
                 Enqueued::Added
@@ -1519,65 +1287,25 @@ mod tests {
     fn settings_default_to_off_and_survive_a_broken_file() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!Settings::load(dir.path()).enabled);
-        fs::write(dir.path().join(APFEL_SETTINGS_FILE), "{ not json").unwrap();
+        fs::write(dir.path().join(AI_SETTINGS_FILE), "{ not json").unwrap();
         assert!(!Settings::load(dir.path()).enabled);
         fs::write(
-            dir.path().join(APFEL_SETTINGS_FILE),
+            dir.path().join(AI_SETTINGS_FILE),
             r#"{"enabled": true, "min_free_mb": 1000}"#,
         )
         .unwrap();
         let s = Settings::load(dir.path());
         assert!(s.enabled);
         assert_eq!(s.min_free_mb, 1000);
-        assert_eq!(s.prompt_token_budget, APFEL_PROMPT_TOKEN_BUDGET);
+        assert_eq!(s.prompt_token_budget, AI_PROMPT_TOKEN_BUDGET);
     }
 
     #[test]
-    fn a_temp_prompt_file_is_private_and_removed_on_drop() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("apfel");
-        let path = {
-            let f = TempFile::create(&sub, "secret prompt").unwrap();
-            let mode = fs::metadata(&f.0).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-            assert_eq!(
-                fs::metadata(&sub).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            f.0.clone()
-        };
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn a_process_that_runs_too_long_is_killed() {
-        let started = Instant::now();
-        let r = run_process(
-            Path::new("/bin/sleep"),
-            &["5".to_owned()],
-            "",
-            Duration::from_millis(200),
-        );
-        assert_eq!(r, Err(RunError::Timeout));
-        assert!(started.elapsed() < Duration::from_secs(3));
-        let r = run_process(
-            Path::new("/bin/cat"),
-            &[],
-            "from stdin",
-            Duration::from_secs(5),
-        )
-        .unwrap();
-        assert_eq!(r, (Some(0), "from stdin".to_owned()));
-        assert_eq!(
-            run_process(
-                Path::new("/nonexistent/apfel"),
-                &[],
-                "",
-                Duration::from_secs(1)
-            ),
-            Err(RunError::Spawn)
-        );
+    fn the_token_estimate_counts_characters_not_bytes() {
+        let runner = OllamaRunner::new(&Settings::default());
+        assert_eq!(runner.count_tokens("abcdef"), Some(2));
+        assert_eq!(runner.count_tokens("áéíóúő"), Some(2));
+        assert_eq!(runner.count_tokens(""), Some(0));
     }
 
     #[test]

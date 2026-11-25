@@ -62,7 +62,7 @@ pub enum AiState {
     Pending,
     /// None: the sender is not approved, the model had nothing, or it refused.
     None,
-    /// The AI helpers are off or `apfel` cannot run.
+    /// The AI helpers are off or the local model cannot run.
     Unavailable,
 }
 

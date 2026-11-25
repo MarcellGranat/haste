@@ -25,7 +25,7 @@ pub async fn expiry_loop(state: Arc<State>) {
 pub async fn run_expiry(state: &Arc<State>) -> usize {
     let st = Arc::clone(state);
     let expired = tokio::task::spawn_blocking(move || {
-        crate::apfel::expire(&st, now_secs());
+        crate::local_ai::expire(&st, now_secs());
         st.store.expire_due(now_secs())
     })
     .await;

@@ -424,15 +424,17 @@ fn execute(state: &State, principal: &Principal, body: RequestBody, queue_notes:
             Err(e) => map_store(&e),
         },
         RequestBody::AiSuggestionGet { thread_id } => {
-            crate::apfel::suggestion_get(state, &thread_id)
+            crate::local_ai::suggestion_get(state, &thread_id)
         }
         RequestBody::AiRewrite {
             thread_id,
             draft,
             mode,
             instruction,
-        } => crate::apfel::rewrite(state, &thread_id, &draft, mode, instruction.as_deref()),
-        RequestBody::AiMemoriesList { thread_id } => crate::apfel::memories_list(state, &thread_id),
+        } => crate::local_ai::rewrite(state, &thread_id, &draft, mode, instruction.as_deref()),
+        RequestBody::AiMemoriesList { thread_id } => {
+            crate::local_ai::memories_list(state, &thread_id)
+        }
         RequestBody::ThreadRefresh { thread_id, older } => match state.store.get_thread(&thread_id)
         {
             Ok(Some((thread, _))) => {

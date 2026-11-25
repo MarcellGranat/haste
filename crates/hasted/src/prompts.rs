@@ -283,7 +283,7 @@ impl PromptStore {
             // the file name and a fixed reason, never the text
             log::event(
                 log::Level::Warn,
-                "apfel",
+                "ai",
                 "prompt_file",
                 &[
                     log::l("file", template.file()),

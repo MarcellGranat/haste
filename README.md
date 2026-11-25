@@ -694,7 +694,8 @@ the folder is not synced; if you move it into a synced location, test it first.
 ## The TUI
 
 `haste-tui` uses the Catppuccin Mocha palette (all colours live in `crates/haste-tui/src/theme.rs`).
-The header shows the screens; press the number to go there. `Esc` goes back, `q` quits (`Ctrl-q`
+The header shows the screens; press the number to go there, from an open thread too (it closes the
+thread). Only while you type a reply do the digits go into the text. `Esc` goes back, `q` quits (`Ctrl-q`
 sends it to the background in the herdr popup, `Ctrl-Q` or `Ctrl-c` quits there).
 
 | Key | Screen |
@@ -854,57 +855,42 @@ attaching files to a reply, saving or previewing attachments, and the Logs tab. 
 Closing the tunnel or the hub being asleep shows up as "cannot reach the daemon". A native network
 mode with a token per device is the next step if this is used a lot.
 
-## AI helpers (apfel and a small Ollama model, on this Mac only)
+## AI helpers (a small local Ollama model, on this Mac only)
 
-`hasted` can use [`apfel`](https://github.com/Arthur-Ficial/apfel) (Apple's on-device model, no
-network) for three helpers. They are **off** until `apfel.json` in the data folder says so, and they
-need `apfel` installed (`brew install apfel`) with Apple Intelligence on. Only `hasted` runs `apfel`
-(one process per call, one call at a time, killed after 60 s); the TUI asks the daemon, so it also
-works from another machine over the tunnel.
+`hasted` uses a small **local** [Ollama](https://ollama.com) model (`gemma3:4b`, about 3.3 GB) for
+three helpers. Nothing leaves the machine, and it reads English and Hungarian. They are **off**
+until `ai.json` in the data folder says so. Only `hasted` talks to the model (one request at a
+time, 100 s at most); the TUI asks the daemon, so it also works from another machine over the
+tunnel.
 
-```json
-{ "enabled": true }
+```sh
+brew install ollama && ollama pull gemma3:4b      # once
 ```
 
-Optional keys: `path` (default `/opt/homebrew/bin/apfel`), `max_load_per_core` (0.5),
-`min_free_mb` (4096), `prompt_token_budget` (2500). `hasted` re-reads the file when it changes (no
-restart); a changed install of the binary needs `hasted` restarted as usual.
+```json
+{ "enabled": true, "model": "gemma3:4b" }
+```
+
+Optional keys: `path` (default `/opt/homebrew/bin/ollama`), `max_load_per_core` (0.5),
+`min_free_mb` (8192), `prompt_token_budget` (2500). `hasted` re-reads the file when it changes (no
+restart). A larger model such as `gemma3:12b` (about 8 GB, raise `min_free_mb`) writes better
+Hungarian.
+
+**The model never stays in memory.**
+- `hasted` starts `ollama serve` only for a request (one model, one request at a time, a
+  4096-token context) and stops it afterwards. A server that was already running stays, but the
+  model is unloaded.
+- Every request unloads the model at once (`keep_alive` 0), so nothing sits in RAM between jobs.
+- A call is held back when fewer than `min_free_mb` MB are free, a rewrite included.
+- A TODO answer is forced into the TODO JSON schema and must pass the same checks before it is kept.
+
+A draft takes about 5-10 s, plus up to 30 s the first time while the model loads.
 
 | Helper | What it does |
 |---|---|
 | **Draft** | Opening a mail or chat thread (WhatsApp, Messenger, iMessage, Google Chat) from an approved sender (`allowed_senders`, see below) queues a suggested reply. In the reply box it is dimmed text: `Tab`, or `Right` at the end, puts it in; typing drops it. It is never sent by itself. Not made when you already answered the last message; in a chat it is short and informal. |
 | **Rewrite** | `Ctrl-r` in the reply box: custom command, check grammar, more formal, more fluent, more friendly. You see the result and `Enter` takes it (`Ctrl-z` puts your text back; `Esc` leaves it). Runs whenever you ask, whatever the load. |
 | **TODO** | The same approved-sender threads get a structured guess (task or not, title, notes, due date, priority). `t` on a thread in the list, or in the open thread (mail and chat), opens the usual TODO popup filled with it, every field editable; nothing is created until you save it. |
-
-### Hungarian and other languages: a small local Ollama model
-
-Apple's on-device model does not read Hungarian. When `apfel` says so, `hasted` hands the same job
-to a small **local** [Ollama](https://ollama.com) model that does: it writes the draft, the rewrite
-or the TODO itself, in Hungarian, in one request. Nothing leaves the machine. English threads never
-touch it.
-
-```sh
-brew install ollama && ollama pull gemma3:4b      # about 3.3 GB on disk, once
-```
-
-Switch it on with `translate.json` in the data folder (without the file, or with `"enabled":
-false`, nothing changes):
-
-```json
-{ "enabled": true, "model": "gemma3:4b", "min_free_mb": 8192 }
-```
-
-It is built not to stay in memory:
-- `hasted` starts `ollama serve` only for the job (one model, one request at a time, a 4096-token
-  context) and stops it when the job ends. A server that was already running stays, but the model
-  is unloaded.
-- Every request unloads the model at once (`keep_alive` 0), so nothing sits in RAM between jobs.
-- A job is held back, and retried later, when fewer than `min_free_mb` MB (default 8192) are free.
-- A TODO answer must match the TODO schema and pass the same checks as an `apfel` one.
-
-A Hungarian draft takes about 5-10 s, plus up to 30 s the first time while the model loads. A
-larger model such as `gemma3:12b` (about 8 GB, raise `min_free_mb`) writes better Hungarian.
-`haste logs --component apfel` shows `ollama_answered` (tool, duration, outcome) or `ollama_gated`.
 
 **Who is approved.** The same `allowed_senders` file (one regular expression per line,
 case-insensitive) decides for mail and for chats, but it is matched against the newest message that
@@ -963,7 +949,7 @@ The defaults handle Hungarian and English: a reply, a TODO or a rewrite follows 
 message or draft, and Hungarian that arrives without accents (`koszonom szepen`) is understood and
 written back with them (`köszönöm szépen`; á é í ó ö ő ú ü ű), in every rewrite mode.
 
-**Logging guarantee.** Every call writes one `apfel` line to the operational log (tool, a 10-character
+**Logging guarantee.** Every call writes one `ai` line to the operational log (tool, a 10-character
 hash of the thread id, duration, outcome, queue depth, load, free MB) and one `ai.call` audit record;
 held-back attempts are logged as `gated`, and every request for suggestions logs one `suggest` line saying why a thread got or did not get one (`off`, `not_found`, `not_approved` with the source, `answered`, `cached`, `queued`, `full`). Message text, memory text, instructions, the model's
 answer and the real thread id never reach either. `prompt` text goes only through stdin or a private
@@ -971,7 +957,7 @@ answer and the real thread id never reach either. `prompt` text goes only throug
 `invalid_output`, `too_long`, `gated`, `unavailable`, `busy`, `error`.
 
 ```
-haste logs --component apfel          # every call, with duration and outcome
+haste logs --component ai             # every call, with duration and outcome
 ```
 
 **Calibration on this Mac** (12 cores, 32 GB; measured 2026-11-22): load average about 5 to 6, so

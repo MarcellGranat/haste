@@ -1,7 +1,7 @@
-//! Pure logic for the local AI helpers (the `apfel` integration): memory files and their trigger
+//! Pure logic for the local AI helpers (the local model): memory files and their trigger
 //! rules, the resource gate for background jobs, prompt-budget trimming and the structured TODO
 //! suggestion. Nothing here touches the network, a process or the daemon state; the daemon's
-//! `apfel` module does the I/O and feeds values in.
+//! `local_ai` module does the I/O and feeds values in.
 //!
 //! Privacy rule: warnings returned from here name a file, an id or a line number and a fixed
 //! reason, never a pattern or text from a memory.
@@ -56,8 +56,6 @@ pub enum AiOutcome {
     Ok,
     Timeout,
     Refused,
-    /// The on-device model does not read the language (Hungarian).
-    UnsupportedLanguage,
     InvalidOutput,
     TooLong,
     Gated,
@@ -73,7 +71,6 @@ impl AiOutcome {
             Self::Ok => "ok",
             Self::Timeout => "timeout",
             Self::Refused => "refused",
-            Self::UnsupportedLanguage => "unsupported_language",
             Self::InvalidOutput => "invalid_output",
             Self::TooLong => "too_long",
             Self::Gated => "gated",
@@ -83,24 +80,11 @@ impl AiOutcome {
         }
     }
 
-    /// The outcome of an `apfel` process that exited with `code` (see `apfel --help`).
-    #[must_use]
-    pub fn from_exit_code(code: i32) -> Self {
-        match code {
-            0 => Self::Ok,
-            3 => Self::Refused,
-            4 => Self::TooLong,
-            5 => Self::Unavailable,
-            6 => Self::Busy,
-            _ => Self::Error,
-        }
-    }
-
     /// Whether the result is worth caching for the thread version (a refusal is, so it is not
     /// asked again; a busy model or a runtime error is not).
     #[must_use]
     pub fn is_cacheable(self) -> bool {
-        matches!(self, Self::Ok | Self::Refused | Self::UnsupportedLanguage)
+        matches!(self, Self::Ok | Self::Refused)
     }
 }
 
@@ -374,7 +358,7 @@ pub struct Sample {
     pub pressure: Option<Pressure>,
 }
 
-/// The thresholds of the gate (the daemon holds them as constants and in `apfel.json`).
+/// The thresholds of the gate (the daemon holds them as constants and in `ai.json`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GateLimits {
     pub max_load_per_core: f64,
@@ -486,7 +470,7 @@ struct RawTodo {
     priority: TodoPriority,
 }
 
-/// The JSON Schema handed to `apfel --schema`.
+/// The JSON Schema handed to the model as its structured-output format.
 pub const TODO_SCHEMA: &str = r#"{
   "type": "object",
   "properties": {
@@ -823,16 +807,9 @@ mod tests {
     }
 
     #[test]
-    fn exit_codes_map_to_outcomes() {
-        assert_eq!(AiOutcome::from_exit_code(0), AiOutcome::Ok);
-        assert_eq!(AiOutcome::from_exit_code(3), AiOutcome::Refused);
-        assert_eq!(AiOutcome::from_exit_code(4), AiOutcome::TooLong);
-        assert_eq!(AiOutcome::from_exit_code(5), AiOutcome::Unavailable);
-        assert_eq!(AiOutcome::from_exit_code(6), AiOutcome::Busy);
-        assert_eq!(AiOutcome::from_exit_code(1), AiOutcome::Error);
-        assert!(AiOutcome::Refused.is_cacheable() && !AiOutcome::Busy.is_cacheable());
-        // a language the model cannot read is not asked again for the same thread version
-        assert!(AiOutcome::UnsupportedLanguage.is_cacheable());
+    fn only_an_answer_or_a_refusal_is_cached() {
+        assert!(AiOutcome::Ok.is_cacheable() && AiOutcome::Refused.is_cacheable());
+        assert!(!AiOutcome::Busy.is_cacheable() && !AiOutcome::Error.is_cacheable());
     }
 
     #[test]

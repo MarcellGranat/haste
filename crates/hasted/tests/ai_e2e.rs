@@ -1,7 +1,6 @@
-//! The local AI helpers end to end: a real daemon, a fake `apfel` (no model is ever started).
+//! The local AI helpers end to end: a real daemon, a fake model (no model is ever started).
 
 use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +8,7 @@ use std::time::Duration;
 use haste_core::ai::{AiOutcome, Pressure, RewriteMode, Sample, TodoPriority};
 use haste_core::model::{Message, Source};
 use haste_proto::{AiState, ErrorCode, Request, RequestBody, Response};
-use hasted::apfel::{CallResult, Prompt, Runner, Sampler, Settings};
+use hasted::local_ai::{CallResult, Prompt, Runner, Sampler, Settings};
 use hasted::notifier::RecordingNotifier;
 use hasted::{start, DaemonConfig, DaemonHandle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -43,7 +42,7 @@ impl Runner for FakeRunner {
         Some(text.len() / 4)
     }
 
-    fn complete(&self, prompt: &Prompt, schema: Option<&Path>, _max_tokens: u32) -> CallResult {
+    fn complete(&self, prompt: &Prompt, schema: Option<&str>, _max_tokens: u32) -> CallResult {
         self.completes.fetch_add(1, Ordering::SeqCst);
         self.prompts
             .lock()
@@ -108,9 +107,9 @@ async fn boot() -> Harness {
         busy: AtomicBool::new(false),
         broken: AtomicBool::new(false),
     });
-    daemon.state.apfel.set_runner(runner.clone());
-    daemon.state.apfel.set_sampler(sampler.clone());
-    daemon.state.apfel.set_settings(Settings {
+    daemon.state.local_ai.set_runner(runner.clone());
+    daemon.state.local_ai.set_sampler(sampler.clone());
+    daemon.state.local_ai.set_settings(Settings {
         enabled: true,
         ..Settings::default()
     });
@@ -195,7 +194,7 @@ impl Harness {
     }
 
     fn tick(&self) {
-        hasted::apfel::tick(&self.daemon.state);
+        hasted::local_ai::tick(&self.daemon.state);
     }
 
     fn audit_text(&self) -> String {
@@ -512,7 +511,7 @@ async fn rewrite_runs_on_a_busy_machine_and_is_never_cached() {
 #[tokio::test]
 async fn nothing_runs_while_the_helpers_are_switched_off() {
     let h = boot().await;
-    h.daemon.state.apfel.set_settings(Settings::default());
+    h.daemon.state.local_ai.set_settings(Settings::default());
     h.allow(r"^kata@x\.org$");
     let thread = h.seed("kata@x.org", 3);
     assert_eq!(
@@ -610,7 +609,7 @@ async fn a_chat_from_an_allowed_name_gets_a_draft_and_a_todo_with_the_chat_promp
             .iter()
             .all(|(p, _)| p.system.contains("köszönöm szépen") && !p.system.contains("{{")));
     }
-    // opening it again with no new message calls apfel no more
+    // opening it again with no new message calls the model no more
     h.suggestion(&thread).await;
     h.tick();
     assert_eq!(h.runner.completes.load(Ordering::SeqCst), 2);

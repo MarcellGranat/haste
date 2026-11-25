@@ -113,6 +113,21 @@ impl View {
     pub fn is_tab(self) -> bool {
         Self::TABS.contains(&self)
     }
+
+    /// The screen a number key opens (`1` Today … `7` Logs).
+    #[must_use]
+    pub fn for_digit(c: char) -> Option<Self> {
+        Some(match c {
+            '1' => Self::Today,
+            '2' => Self::Channels,
+            '3' => Self::Calendar,
+            '4' => Self::Later,
+            '5' => Self::Approvals,
+            '6' => Self::Muted,
+            '7' => Self::Logs,
+            _ => return None,
+        })
+    }
 }
 
 /// A triage change made with one key on a thread.
@@ -1731,13 +1746,11 @@ impl App {
                     None => View::Today,
                 };
             }
-            Key::Char('1') => self.view = View::Today,
-            Key::Char('2') => self.view = View::Channels,
-            Key::Char('3') => self.view = View::Calendar,
-            Key::Char('4') => self.view = View::Later,
-            Key::Char('5') => self.view = View::Approvals,
-            Key::Char('6') => self.view = View::Muted,
-            Key::Char('7') => self.view = View::Logs,
+            Key::Char(c @ '1'..='7') => {
+                if let Some(view) = View::for_digit(c) {
+                    self.view = view;
+                }
+            }
             Key::Char('w') if self.view == View::Logs => {
                 self.logs_problems = !self.logs_problems;
                 self.logs_selected = self.shown_logs().len().saturating_sub(1);
@@ -2487,6 +2500,14 @@ impl App {
         };
         match key {
             Key::Esc | Key::Enter | Key::Char('q' | 'h') => self.close_reader(),
+            // the number keys change the screen from an open thread too; only typing a reply
+            // (the compose modes) keeps them for the text
+            Key::Char(c @ '1'..='7') => {
+                if let Some(view) = View::for_digit(c) {
+                    self.close_reader();
+                    self.view = view;
+                }
+            }
             Key::Char('j') | Key::Down => reader.selected = step(reader, 1),
             Key::Char('k') | Key::Up => reader.selected = step(reader, -1),
             Key::Char(' ' | 'd') => reader.selected = step(reader, READER_PAGE),
@@ -4802,6 +4823,30 @@ mod tests {
         assert_eq!(app.preview.as_ref().unwrap().scroll, 99);
         app.handle_key(Key::Esc);
         assert_eq!(app.mode, Mode::Attachments);
+    }
+
+    #[test]
+    fn number_keys_change_the_screen_from_an_open_thread_but_not_while_typing() {
+        let mut app = inbox_app();
+        let view = app.threads[1].clone();
+        app.show_thread(
+            view.clone(),
+            vec![message("m1", "a@x.com", "first", 10)],
+            None,
+        );
+        press(&mut app, "5");
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.reader.is_none(), "the thread is closed");
+        assert_eq!(app.view, View::Approvals);
+        app.show_thread(view, vec![message("m1", "a@x.com", "first", 10)], None);
+        press(&mut app, "2");
+        assert_eq!(app.view, View::Channels);
+        // typing a reply keeps the digit for the text
+        app.view = View::Today;
+        app.mode = Mode::Compose;
+        press(&mut app, "3");
+        assert_eq!(app.view, View::Today);
+        assert_eq!(app.mode, Mode::Compose);
     }
 
     #[test]

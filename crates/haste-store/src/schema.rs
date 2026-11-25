@@ -249,7 +249,7 @@ const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL
     );
     ",
-    // 19: results of the local AI helpers (apfel), cached by thread version and memory set so a
+    // 19: results of the local AI helpers, cached by thread version and memory set so a
     // reopened thread does not call the model again. The payload is the suggestion for the human.
     "
     CREATE TABLE ai_results (

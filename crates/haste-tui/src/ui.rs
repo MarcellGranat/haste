@@ -3413,6 +3413,55 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_arrives_in_the_open_thread_is_drawn_on_the_next_frame() {
+        let mut app = App::new();
+        let view = ThreadView {
+            thread: haste_core::model::Thread {
+                id: "t1".into(),
+                source: haste_core::model::Source::Whatsapp,
+                external_id: "e".into(),
+                subject: "Kata".into(),
+                participants: vec![],
+                last_activity_at: 1,
+                version: 1,
+            },
+            triage: haste_core::model::Triage::new("t1", haste_core::model::ObjectKind::Thread),
+            tags: vec![],
+            last: None,
+            unread: false,
+            replied: false,
+            sender_known: true,
+            sender: None,
+        };
+        let mut first: Vec<_> = (0..12)
+            .map(|i| {
+                msg(
+                    &format!("m{i}"),
+                    &format!("old message number {i}"),
+                    100 + i,
+                )
+            })
+            .collect();
+        app.show_thread(view, first.clone(), None);
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        let mut frame = |app: &App| -> String {
+            terminal.draw(|f| draw(f, app)).unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect()
+        };
+        assert!(frame(&app).contains("old message number 11"));
+        first.push(msg("m99", "brand new arrival", 500));
+        app.update_thread(first);
+        let text = frame(&app);
+        assert!(text.contains("brand new arrival"), "{text}");
+    }
+
+    #[test]
     fn a_reply_on_its_way_closes_the_open_thread_with_its_countdown() {
         let mut app = App::new();
         let view = ThreadView {

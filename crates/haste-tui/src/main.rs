@@ -479,6 +479,24 @@ fn react_worker(client: Client) -> (Sender<ReactJob>, Receiver<ReactDone>) {
 
 /// How often an open reply box asks again for a draft that is still being written.
 const AI_POLL_EVERY: Duration = Duration::from_secs(4);
+/// An open thread is fetched again at these moments after it opened (the daemon's sync of its
+/// source usually lands within seconds), then every [`READER_RECHECK_EVERY`], whether or not an
+/// event announced anything: a lost event over a slow or dropped link must not leave the thread
+/// stale until it is closed and opened again.
+const READER_RECHECK_AT: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(6),
+    Duration::from_secs(15),
+];
+const READER_RECHECK_EVERY: Duration = Duration::from_secs(20);
+
+/// When the `done`-th re-check of an open thread is due, counted from the moment it opened.
+fn reader_recheck_due(done: usize) -> Duration {
+    READER_RECHECK_AT.get(done).copied().unwrap_or_else(|| {
+        let extra = u32::try_from(done + 1 - READER_RECHECK_AT.len()).unwrap_or(u32::MAX);
+        READER_RECHECK_AT[READER_RECHECK_AT.len() - 1] + READER_RECHECK_EVERY * extra
+    })
+}
 
 /// A rewrite handed to the background worker (the model can take most of a minute).
 struct RewriteJob {
@@ -1631,6 +1649,8 @@ fn main() -> io::Result<()> {
     let (rewrite_jobs, rewrite_done) = rewrite_worker(client.clone());
     app.ai_prefill = true;
     let mut last_ai_poll = Instant::now();
+    // the open thread, when it opened and how often it was fetched again
+    let mut reader_watch: Option<(String, Instant, usize)> = None;
 
     let mut terminal = ratatui::init();
     enhance_keys();
@@ -1741,6 +1761,17 @@ fn main() -> io::Result<()> {
                     fetch_ai(&mut app, &client, &thread_id);
                 }
             }
+            let open_id = app.reader.as_ref().map(|r| r.view.thread.id.clone());
+            if reader_watch.as_ref().map(|w| &w.0) != open_id.as_ref() {
+                reader_watch = open_id.map(|id| (id, Instant::now(), 0));
+            }
+            if let Some((id, opened, done)) = reader_watch.as_mut() {
+                if opened.elapsed() >= reader_recheck_due(*done) {
+                    *done += 1;
+                    let thread_id = id.clone();
+                    run_effect(&mut app, &client, Effect::ReloadThread { thread_id });
+                }
+            }
             while let Ok(finished) = archive_done.try_recv() {
                 let failed = finished.result.is_err();
                 app.finish_archive(&finished.thread_id, finished.result.map(|()| finished.done));
@@ -1785,5 +1816,16 @@ static KEYS_ENHANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 fn restore_keys() {
     if KEYS_ENHANCED.swap(false, std::sync::atomic::Ordering::Relaxed) {
         let _ = crossterm::execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_thread_is_fetched_again_soon_and_then_every_twenty_seconds() {
+        let secs: Vec<u64> = (0..6).map(|n| reader_recheck_due(n).as_secs()).collect();
+        assert_eq!(secs, [2, 6, 15, 35, 55, 75]);
     }
 }

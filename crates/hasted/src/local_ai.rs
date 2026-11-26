@@ -48,8 +48,8 @@ const CHARS_PER_TOKEN: usize = 3;
 pub const AI_MAX_ANSWER_TOKENS: u32 = 600;
 /// Cached results older than this are deleted (seconds).
 pub const AI_RESULT_RETENTION_SECS: i64 = 14 * 86_400;
-/// How often the background jobs are looked at.
-pub const AI_TICK: Duration = Duration::from_secs(30);
+/// How often the background jobs are looked at (a queued draft waits at most this long).
+pub const AI_TICK: Duration = Duration::from_secs(2);
 /// A gated job is tried again after this long (seconds).
 pub const GATED_RETRY_SECS: i64 = 300;
 /// A job still waiting after this long is dropped (seconds).

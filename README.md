@@ -738,7 +738,10 @@ same audited propose, approve and run steps as an agent's, with no guest ever em
 
 In the TODO pane: `Space` selects tasks, `e` marks the selected ones (or the one under the cursor) as
 done. They stay listed, struck through, for **10 seconds** (`e` again takes it back); then haste
-completes them in Reminders. Closing the TUI finishes the ones still waiting. `c` makes a new TODO,
+completes them in Reminders. Closing the TUI finishes the ones still waiting. Finishing a task also
+creates a **follow-up**: a task named `Follow-up: <the same title>`, due in a week, with the same
+labels, length and priority. `E` finishes without a follow-up, and finishing a follow-up (a title that
+starts with `Follow-up`) never makes another one. `c` makes a new TODO,
 `Enter` edits one (title, date, repeat, how long it takes on the calendar, early alert, priority,
 labels, files), `s` snoozes (the new due time is written to Reminders), `g` sets one aside (local).
 

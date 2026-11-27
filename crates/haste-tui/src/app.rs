@@ -173,6 +173,19 @@ impl AgendaItem<'_> {
 /// How long a task marked done stays in the list (struck through, undoable) before it is
 /// completed in Reminders and removed.
 pub const DONE_GRACE: Duration = Duration::from_secs(10);
+/// A finished task leaves a follow-up task this long after (seconds): a week.
+pub const FOLLOW_UP_AFTER_SECS: i64 = 7 * 24 * 3600;
+/// Titles of follow-up tasks start with this (compared lower-case); they get no follow-up.
+pub const FOLLOW_UP_PREFIX: &str = "follow-up";
+
+/// A task to create when another one is finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUp {
+    pub title: String,
+    pub tags: Vec<String>,
+    pub minutes: u32,
+    pub priority: haste_proto::TaskPriority,
+}
 
 /// How often the local time zone offset is read again.
 const TZ_REFRESH: Duration = Duration::from_secs(600);
@@ -405,6 +418,8 @@ pub enum Effect {
     /// Complete these reminders in Reminders (propose, approve and run, as the human).
     CompleteReminders {
         ids: Vec<String>,
+        /// The tasks to create after the completion (one per finished task that wants one).
+        follow_ups: Vec<FollowUp>,
     },
     /// Save attachments of a message (by index) into a folder.
     SaveAttachments {
@@ -681,6 +696,8 @@ pub struct App {
     pub todo_marked: BTreeSet<String>,
     /// Tasks marked done: shown struck through until this moment, then completed and removed.
     pub pending_done: BTreeMap<String, Instant>,
+    /// Of those, the ones finished with `E`: no follow-up task.
+    done_without_follow_up: BTreeSet<String>,
     /// Tasks being completed right now: hidden until the next list arrives.
     completing: BTreeSet<String>,
     pub today_focus: TodayFocus,
@@ -861,6 +878,7 @@ impl App {
             ignore_errors: Vec::new(),
             todo_marked: BTreeSet::new(),
             pending_done: BTreeMap::new(),
+            done_without_follow_up: BTreeSet::new(),
             completing: BTreeSet::new(),
             today_focus: TodayFocus::Inbox,
             todo_selected: 0,
@@ -983,6 +1001,8 @@ impl App {
             .collect();
         self.todo_marked.retain(|id| live.contains(id.as_str()));
         self.pending_done.retain(|id, _| live.contains(id.as_str()));
+        self.done_without_follow_up
+            .retain(|id| self.pending_done.contains_key(id));
         self.clamp();
     }
 
@@ -1041,6 +1061,31 @@ impl App {
         let ids: Vec<String> = std::mem::take(&mut self.pending_done).into_keys().collect();
         self.completing.extend(ids.iter().cloned());
         ids
+    }
+
+    /// The follow-up tasks for these finished tasks: one each, unless it was finished with `E`
+    /// or is a follow-up itself. Forgets the `E` marks of these tasks.
+    pub fn follow_ups_for(&mut self, ids: &[String]) -> Vec<FollowUp> {
+        let mut out = Vec::new();
+        for id in ids {
+            if self.done_without_follow_up.remove(id) {
+                continue;
+            }
+            let Some(r) = self.reminder_list.iter().find(|r| &r.reminder.id == id) else {
+                continue;
+            };
+            let title = r.reminder.title.trim();
+            if title.to_lowercase().starts_with(FOLLOW_UP_PREFIX) {
+                continue;
+            }
+            out.push(FollowUp {
+                title: format!("Follow-up: {title}"),
+                tags: r.tags.clone(),
+                minutes: r.minutes,
+                priority: r.priority,
+            });
+        }
+        out
     }
 
     pub fn set_threads(&mut self, threads: Vec<ThreadView>) {
@@ -1839,7 +1884,8 @@ impl App {
             Key::Char('e') if thread_view => return self.triage_archive(),
             Key::Char('x') if thread_view => return self.mute_selected(),
             Key::Char(' ') if self.on_todos() => self.toggle_todo_mark(),
-            Key::Char('e') if self.on_todos() => self.mark_done(),
+            Key::Char('e') if self.on_todos() => self.mark_done(true),
+            Key::Char('E') if self.on_todos() => self.mark_done(false),
             Key::Char('g') if self.on_todos() => return self.todo_aside(),
             Key::Char('g') if self.view == View::Later => return self.bring_back(),
             Key::Char('g') if thread_view => return self.triage_aside(),
@@ -2096,7 +2142,11 @@ impl App {
                 self.pending_done.remove(id);
                 self.completing.insert(id.clone());
             }
-            return Some(Effect::CompleteReminders { ids: due });
+            let follow_ups = self.follow_ups_for(&due);
+            return Some(Effect::CompleteReminders {
+                ids: due,
+                follow_ups,
+            });
         }
         let p = self.pending_send.as_ref()?;
         if now < p.deadline {
@@ -3173,22 +3223,34 @@ impl App {
     /// `e` on the TODO pane: mark the selected tasks (or the one under the cursor) done. They stay
     /// listed, struck through, for [`DONE_GRACE`] and are then completed; `e` on one of them
     /// within that time takes it back.
-    fn mark_done(&mut self) {
+    fn mark_done(&mut self, follow_up: bool) {
         let under_cursor = self.todo_under_cursor().map(|r| r.reminder.id.clone());
         if self.todo_marked.is_empty() {
             let Some(id) = under_cursor else {
                 return;
             };
             if self.pending_done.remove(&id).is_some() {
+                self.done_without_follow_up.remove(&id);
                 self.status = "not done after all".into();
             } else {
+                if !follow_up {
+                    self.done_without_follow_up.insert(id.clone());
+                }
                 self.pending_done.insert(id, self.now + DONE_GRACE);
-                self.status = "marked done; it is completed in 10 s (e again to undo)".into();
+                self.status = if follow_up {
+                    "marked done; it is completed in 10 s, with a follow-up in a week (e again to undo, E for none)"
+                } else {
+                    "marked done without a follow-up; it is completed in 10 s (e again to undo)"
+                }
+                .into();
             }
         } else {
             let ids: Vec<String> = std::mem::take(&mut self.todo_marked).into_iter().collect();
             let n = ids.len();
             for id in ids {
+                if !follow_up {
+                    self.done_without_follow_up.insert(id.clone());
+                }
                 self.pending_done.insert(id, self.now + DONE_GRACE);
             }
             self.status = format!("{n} marked done; they are completed in 10 s");
@@ -4573,7 +4635,13 @@ mod tests {
         assert_eq!(
             effect,
             Some(Effect::CompleteReminders {
-                ids: vec!["a".into()]
+                ids: vec!["a".into()],
+                follow_ups: vec![FollowUp {
+                    title: "Follow-up: task a".into(),
+                    tags: vec![],
+                    minutes: 30,
+                    priority: Default::default(),
+                }]
             })
         );
         assert_eq!(app.todos().len(), 2, "removed from the list at once");
@@ -4581,6 +4649,24 @@ mod tests {
             app.tick(t0 + Duration::from_secs(60)).is_none(),
             "only once"
         );
+    }
+
+    #[test]
+    fn capital_e_finishes_without_a_follow_up_and_a_follow_up_gets_none() {
+        let mut app = todo_app();
+        let t0 = Instant::now();
+        app.tick(t0);
+        press(&mut app, "E");
+        let effect = app.tick(t0 + DONE_GRACE + Duration::from_secs(1));
+        assert!(matches!(
+            effect,
+            Some(Effect::CompleteReminders { ref ids, ref follow_ups }) if ids.len() == 1 && follow_ups.is_empty()
+        ));
+        let mut app = todo_app();
+        app.set_reminder_list(vec![reminder_view("a", None), reminder_view("b", None)]);
+        app.reminder_list[0].reminder.title = "Follow-up: pay rent".into();
+        assert!(app.follow_ups_for(&["a".to_owned()]).is_empty());
+        assert_eq!(app.follow_ups_for(&["b".to_owned()]).len(), 1);
     }
 
     #[test]

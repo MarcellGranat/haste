@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event as TermEvent, KeyCode, KeyEventKind, KeyModifiers};
 use haste_core::proposal::ProposalState;
 use haste_proto::{ErrorCode, RequestBody, Response};
-use haste_tui::app::{App, Effect, Key, TriageChange};
+use haste_tui::app::{App, Effect, FollowUp, Key, TriageChange};
 use haste_tui::client::{base_dir, Client};
 use haste_tui::ui::draw;
 
@@ -364,14 +364,42 @@ fn save_todo(
     };
 }
 
-fn complete_all(app: &mut App, client: &Client, ids: Vec<String>) {
+fn complete_all(app: &mut App, client: &Client, ids: Vec<String>, follow_ups: Vec<FollowUp>) {
     let total = ids.len();
     let failed: Vec<String> = ids
         .iter()
         .filter_map(|id| complete_reminder(client, id).err())
         .collect();
+    let due = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+        + haste_tui::app::FOLLOW_UP_AFTER_SECS;
+    let mut follow_failed = 0;
+    for f in &follow_ups {
+        let made = describe(client.call(RequestBody::ReminderNew {
+            title: f.title.clone(),
+            due: Some(due),
+            notes: None,
+            repeat: None,
+            tags: f.tags.clone(),
+            thread_id: None,
+            minutes: Some(f.minutes),
+            priority: Some(f.priority),
+            early: None,
+        }));
+        if made.is_err() {
+            follow_failed += 1;
+        }
+    }
     app.status = if failed.is_empty() {
-        format!("{total} task(s) completed in Reminders")
+        let mut text = format!("{total} task(s) completed in Reminders");
+        if !follow_ups.is_empty() {
+            text += &format!(", {} follow-up(s) due in a week", follow_ups.len() - follow_failed);
+        }
+        if follow_failed > 0 {
+            text += &format!(" ({follow_failed} follow-up(s) failed)");
+        }
+        text
     } else {
         format!(
             "{} of {total} completed, failed: {}",
@@ -631,11 +659,12 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             // tasks marked done are finished, not dropped, when the TUI closes
             let ids = app.take_pending_done();
             if !ids.is_empty() {
-                complete_all(app, client, ids);
+                let follow_ups = app.follow_ups_for(&ids);
+                complete_all(app, client, ids, follow_ups);
             }
             return true;
         }
-        Effect::CompleteReminders { ids } => complete_all(app, client, ids),
+        Effect::CompleteReminders { ids, follow_ups } => complete_all(app, client, ids, follow_ups),
         Effect::OpenAndReply { thread_id } => {
             let id = thread_id.clone();
             run_effect(app, client, Effect::OpenThread { thread_id });

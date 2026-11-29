@@ -19,6 +19,8 @@ unicode-width.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 toml.workspace = true
+portable-pty = "0.9.0"
+vt100 = "0.15"
 
 [lints]
 workspace = true

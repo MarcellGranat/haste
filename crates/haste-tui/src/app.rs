@@ -103,6 +103,8 @@ pub enum View {
     Muted,
     /// The last screen: what the daemon has been doing (its log), for debugging.
     Logs,
+    /// Claude Code in a pseudo-terminal (`8`); its keys go to it, Ctrl-] leaves.
+    Claude,
 }
 
 impl View {
@@ -125,6 +127,7 @@ impl View {
             '5' => Self::Approvals,
             '6' => Self::Muted,
             '7' => Self::Logs,
+            '8' => Self::Claude,
             _ => return None,
         })
     }
@@ -721,6 +724,10 @@ pub struct App {
     pub approvals_offset: Cell<usize>,
     pub logs: Vec<crate::logs::LogLine>,
     pub logs_selected: usize,
+    /// Unused cursor of the Claude screen (it has no list).
+    pub claude_selected: usize,
+    /// The Claude panel's terminal, once it was started.
+    pub claude: Option<crate::claude::Screen>,
     /// Show only warnings and errors.
     pub logs_problems: bool,
     /// Rows the list on screen shows (set while drawing), for Ctrl-d and Ctrl-u.
@@ -897,6 +904,8 @@ impl App {
             approvals_offset: Cell::new(0),
             logs: Vec::new(),
             logs_selected: 0,
+            claude_selected: 0,
+            claude: None,
             logs_problems: false,
             list_rows: Cell::new(0),
             channels_selected: 0,
@@ -1519,6 +1528,7 @@ impl App {
             View::Later => self.later_threads().len(),
             View::Muted => self.muted_threads().len(),
             View::Logs => self.shown_logs().len(),
+            View::Claude => 0,
             View::Approvals => self.rows().len(),
         }
     }
@@ -1534,6 +1544,7 @@ impl App {
             View::Later => &mut self.later_selected,
             View::Muted => &mut self.muted_selected,
             View::Logs => &mut self.logs_selected,
+            View::Claude => &mut self.claude_selected,
             View::Approvals => &mut self.approvals_selected,
         }
     }
@@ -1791,7 +1802,7 @@ impl App {
                     None => View::Today,
                 };
             }
-            Key::Char(c @ '1'..='7') => {
+            Key::Char(c @ '1'..='8') => {
                 if let Some(view) = View::for_digit(c) {
                     self.view = view;
                 }

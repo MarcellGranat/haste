@@ -4,6 +4,7 @@ pub mod app;
 pub mod art;
 pub mod calendarcolors;
 pub mod chat;
+pub mod claude;
 pub mod client;
 pub mod compose;
 pub mod datefield;

@@ -37,6 +37,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
         View::Later => draw_later(frame, app, body),
         View::Muted => draw_muted(frame, app, body),
         View::Logs => draw_logs(frame, app, body),
+        View::Claude => draw_claude(frame, app, body),
         View::Approvals => draw_approvals(frame, app, body),
     }
     if let Mode::Detail(id) = &base {
@@ -792,6 +793,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         app.view == View::Muted,
     ));
     spans.push(tab("7 Logs", app.view == View::Logs));
+    spans.push(tab("8 Claude", app.view == View::Claude));
     frame.render_widget(Paragraph::new(Line::from(spans)).style(theme::text()), area);
 }
 
@@ -887,6 +889,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Tab", "to threads"),
             ("j/k", "move"),
         ],
+        View::Claude => vec![("Ctrl-]", "back"), ("8", "open")],
         View::Logs => vec![
             ("j/k", "scroll"),
             ("G", "follow the end"),
@@ -1546,6 +1549,32 @@ fn draw_remind(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 /// What the daemon has been doing, newest at the bottom; the cursor on the last line follows it.
+/// The Claude panel: the terminal of Claude Code, with the cursor where it is.
+fn draw_claude(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let Some(screen) = &app.claude else {
+        frame.render_widget(
+            Paragraph::new("Starting Claude Code…").style(theme::text()),
+            area,
+        );
+        return;
+    };
+    let cursor = screen.render(frame.buffer_mut(), area);
+    if screen.alive() {
+        if let Some(pos) = cursor {
+            frame.set_cursor_position(pos);
+        }
+    } else {
+        let note = " Claude Code has stopped · Enter starts it again · Ctrl-] leaves ";
+        let row = Rect::new(
+            area.x,
+            area.y + area.height.saturating_sub(1),
+            area.width,
+            1,
+        );
+        frame.render_widget(Paragraph::new(note).style(theme::text()), row);
+    }
+}
+
 fn draw_logs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let off = app.tz_offset;
     let lines = app.shown_logs();

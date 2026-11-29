@@ -10,6 +10,34 @@ use haste_tui::client::{base_dir, Client};
 use haste_tui::ui::draw;
 
 const POLL: Duration = Duration::from_millis(200);
+/// How often the screen is drawn again while Claude Code's terminal is open.
+const CLAUDE_POLL: Duration = Duration::from_millis(30);
+
+/// Rows of the screen that are not Claude Code's: the header and the two footer lines.
+const CHROME_ROWS: u16 = 3;
+
+/// A key while the Claude panel is open: Ctrl-] leaves, anything else goes to Claude Code
+/// (Enter starts it again once it has stopped).
+fn claude_key(
+    app: &mut App,
+    panel: &mut Option<haste_tui::claude::Panel>,
+    key: crossterm::event::KeyEvent,
+) {
+    if key.kind == KeyEventKind::Release {
+        return;
+    }
+    let stopped = app.claude.as_ref().is_some_and(|s| !s.alive());
+    if haste_tui::claude::is_exit_key(key) {
+        app.view = haste_tui::app::View::Today;
+    } else if stopped {
+        if key.code == crossterm::event::KeyCode::Enter {
+            *panel = None;
+            app.claude = None;
+        }
+    } else if let Some(panel) = panel.as_mut() {
+        panel.send_key(key);
+    }
+}
 
 fn map_key(code: KeyCode, mods: KeyModifiers) -> Option<Key> {
     Some(match code {
@@ -394,7 +422,10 @@ fn complete_all(app: &mut App, client: &Client, ids: Vec<String>, follow_ups: Ve
     app.status = if failed.is_empty() {
         let mut text = format!("{total} task(s) completed in Reminders");
         if !follow_ups.is_empty() {
-            text += &format!(", {} follow-up(s) due in a week", follow_ups.len() - follow_failed);
+            text += &format!(
+                ", {} follow-up(s) due in a week",
+                follow_ups.len() - follow_failed
+            );
         }
         if follow_failed > 0 {
             text += &format!(" ({follow_failed} follow-up(s) failed)");
@@ -1683,8 +1714,34 @@ fn main() -> io::Result<()> {
 
     let mut terminal = ratatui::init();
     enhance_keys();
+    let mut claude_panel: Option<haste_tui::claude::Panel> = None;
     let result = (|| -> io::Result<()> {
         loop {
+            if app.view == haste_tui::app::View::Claude {
+                let size = terminal.size()?;
+                let (rows, cols) = (size.height.saturating_sub(CHROME_ROWS), size.width);
+                if let Some(panel) = claude_panel.as_mut() {
+                    panel.resize(rows, cols);
+                } else {
+                    let (program, args) = haste_tui::claude::launch();
+                    match haste_tui::claude::Panel::spawn(
+                        &program,
+                        &args,
+                        &haste_tui::claude::work_dir(&base_dir()),
+                        rows,
+                        cols,
+                    ) {
+                        Ok(panel) => {
+                            app.claude = Some(panel.screen());
+                            claude_panel = Some(panel);
+                        }
+                        Err(e) => {
+                            app.status = format!("cannot start {program}: {e}");
+                            app.view = haste_tui::app::View::Today;
+                        }
+                    }
+                }
+            }
             let done = terminal.draw(|f| draw(f, &app))?;
             // message links become clickable (OSC 8) once the frame is on screen
             let escape = match (&app.reader, &app.mode) {
@@ -1699,8 +1756,20 @@ fn main() -> io::Result<()> {
                 out.write_all(escape.as_bytes())?;
                 out.flush()?;
             }
-            if event::poll(POLL)? {
-                if let TermEvent::Key(key) = event::read()? {
+            let poll = if app.view == haste_tui::app::View::Claude {
+                CLAUDE_POLL
+            } else {
+                POLL
+            };
+            if event::poll(poll)? {
+                let mut ev = event::read()?;
+                if app.view == haste_tui::app::View::Claude {
+                    if let TermEvent::Key(key) = ev {
+                        claude_key(&mut app, &mut claude_panel, key);
+                    }
+                    ev = TermEvent::FocusGained;
+                }
+                if let TermEvent::Key(key) = ev {
                     if key.kind == KeyEventKind::Press {
                         if let Some(effect) =
                             map_key(key.code, key.modifiers).and_then(|k| app.handle_key(k))

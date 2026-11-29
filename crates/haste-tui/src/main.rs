@@ -1723,11 +1723,11 @@ fn main() -> io::Result<()> {
                 if let Some(panel) = claude_panel.as_mut() {
                     panel.resize(rows, cols);
                 } else {
-                    let (program, args) = haste_tui::claude::launch();
+                    let (program, args) = haste_tui::claude::launch(&app.settings.claude);
                     match haste_tui::claude::Panel::spawn(
                         &program,
                         &args,
-                        &haste_tui::claude::work_dir(&base_dir()),
+                        &app.settings.claude.workdir_path(),
                         rows,
                         cols,
                     ) {

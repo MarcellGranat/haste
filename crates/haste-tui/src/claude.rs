@@ -5,7 +5,7 @@
 //! set by the agent token and the tool rules it is started with, see `launch`.
 
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -15,27 +15,40 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::settings::ClaudeSettings;
+
 /// The program that is started; `HASTE_CLAUDE_COMMAND` replaces it.
 pub const PROGRAM: &str = "claude";
 /// Lines of scrollback the emulator keeps.
 const SCROLLBACK: usize = 2000;
 /// What the reader thread takes from the pseudo-terminal at once.
 const READ_CHUNK: usize = 8192;
-/// The only tools Claude Code may use here: read mail, create a draft, create a task.
-const ALLOWED_TOOLS: [&str; 3] = [
+/// Allowed without asking: read mail, create a draft, an event or a task (each lands as a
+/// proposal in the Outbox, nothing is sent) and look things up on the web. Everything else
+/// (editing files, other commands, anything outside the work folder) asks first.
+const ALLOWED_TOOLS: [&str; 6] = [
     "Bash(haste thread:*)",
     "Bash(haste draft:*)",
     "Bash(haste reminder create:*)",
-];
-/// Everything that writes or runs something else.
-const DENIED_TOOLS: [&str; 6] = [
-    "Edit",
-    "Write",
-    "NotebookEdit",
-    "WebFetch",
+    "Bash(haste event create:*)",
     "WebSearch",
-    "Agent",
+    "WebFetch",
 ];
+/// The file Claude Code reads on start, written once into the work folder.
+const INIT_FILE: &str = "CLAUDE.md";
+const INIT_TEXT: &str = "\
+# haste agent
+
+You run inside haste's Claude panel. This folder is your workspace.
+
+- Files you download from an email (attachments) and anything you edit or create go into THIS
+  folder, never anywhere else. Ask before touching a path outside it.
+- Read mail with `haste thread list` and `haste thread show`.
+- Create a draft with `haste draft`, a calendar event with `haste event create`, a to-do item with
+  `haste reminder create`. Each one waits in haste's Outbox until the user approves it.
+- You cannot send mail or messages, and you must not try. A draft is the most you can do.
+- Web search and web fetch are allowed.
+";
 
 /// The terminal state the drawing code reads.
 #[derive(Clone)]
@@ -122,19 +135,31 @@ pub struct Panel {
     size: (u16, u16),
 }
 
-/// The scratch folder Claude Code starts in: empty, so it has nothing to read or edit.
-#[must_use]
-pub fn work_dir(base: &Path) -> PathBuf {
-    base.join("claude-panel")
+/// Makes sure the work folder exists and holds the init file Claude Code starts from.
+///
+/// # Errors
+/// The folder or the file cannot be written.
+pub fn prepare(workdir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(workdir)?;
+    let init = workdir.join(INIT_FILE);
+    if !init.exists() {
+        std::fs::write(init, INIT_TEXT)?;
+    }
+    Ok(())
 }
 
-/// The command line: the program and the rules that keep it to mail, drafts and tasks.
+/// The command line: the program, the cheap model, manual mode and the commands allowed in advance.
 #[must_use]
-pub fn launch() -> (String, Vec<String>) {
+pub fn launch(settings: &ClaudeSettings) -> (String, Vec<String>) {
     let program = std::env::var("HASTE_CLAUDE_COMMAND").unwrap_or_else(|_| PROGRAM.to_string());
-    let mut args = vec!["--allowedTools".to_string(), ALLOWED_TOOLS.join(",")];
-    args.push("--disallowedTools".into());
-    args.push(DENIED_TOOLS.join(","));
+    let args = vec![
+        "--model".to_string(),
+        settings.model.clone(),
+        "--permission-mode".to_string(),
+        settings.permission_mode.clone(),
+        "--allowedTools".to_string(),
+        ALLOWED_TOOLS.join(","),
+    ];
     (program, args)
 }
 
@@ -147,7 +172,7 @@ impl Panel {
         rows: u16,
         cols: u16,
     ) -> io::Result<Self> {
-        std::fs::create_dir_all(cwd)?;
+        prepare(cwd)?;
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows,
@@ -305,12 +330,40 @@ mod tests {
     }
 
     #[test]
-    fn the_launch_rules_allow_only_mail_drafts_and_tasks() {
-        let (_, args) = launch();
-        assert_eq!(args[0], "--allowedTools");
-        assert!(args[1].contains("haste thread"));
-        assert!(!args[1].contains("Edit"));
-        assert!(args[3].contains("Write"));
+    fn the_launch_is_cheap_manual_and_allows_only_the_haste_commands_and_the_web() {
+        let (_, args) = launch(&ClaudeSettings::default());
+        assert_eq!(
+            &args[..4],
+            ["--model", "haiku", "--permission-mode", "default"]
+        );
+        let allowed = &args[5];
+        for want in [
+            "haste thread",
+            "haste draft",
+            "haste reminder create",
+            "haste event create",
+            "WebSearch",
+            "WebFetch",
+        ] {
+            assert!(allowed.contains(want), "{want}");
+        }
+        assert!(!allowed.contains("send") && !allowed.contains("Edit"));
+    }
+
+    #[test]
+    fn the_work_folder_gets_an_init_file_once() {
+        let dir = std::env::temp_dir().join(format!("haste-claude-{}", std::process::id()));
+        prepare(&dir).unwrap();
+        assert!(std::fs::read_to_string(dir.join("CLAUDE.md"))
+            .unwrap()
+            .contains("attachments"));
+        std::fs::write(dir.join("CLAUDE.md"), "mine").unwrap();
+        prepare(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+            "mine"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

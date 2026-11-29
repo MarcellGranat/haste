@@ -9,6 +9,10 @@
 //!
 //! [send.delay_secs]        # optional per-source override
 //! googlechat = 3
+//! [claude]                # the Claude panel (screen 4)
+//! workdir = "~/haste-home" # the folder Claude Code works in; downloaded attachments are edited here
+//! model = "haiku"          # a cheap model by default
+//! permission_mode = "default"  # asks before anything outside the allowed haste commands
 //! ```
 //!
 //! A missing file means the defaults; a broken one keeps the defaults and reports why.
@@ -42,10 +46,51 @@ impl Default for SendSettings {
     }
 }
 
+/// The folder Claude Code works in unless the file says otherwise (outside the projects).
+pub const DEFAULT_CLAUDE_WORKDIR: &str = "~/haste-home";
+/// The model the panel starts with: the cheap one.
+pub const DEFAULT_CLAUDE_MODEL: &str = "haiku";
+/// Claude Code's own manual mode: it asks before it does anything not allowed in advance.
+pub const DEFAULT_CLAUDE_PERMISSION_MODE: &str = "default";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeSettings {
+    pub workdir: String,
+    pub model: String,
+    pub permission_mode: String,
+}
+
+impl Default for ClaudeSettings {
+    fn default() -> Self {
+        Self {
+            workdir: DEFAULT_CLAUDE_WORKDIR.to_owned(),
+            model: DEFAULT_CLAUDE_MODEL.to_owned(),
+            permission_mode: DEFAULT_CLAUDE_PERMISSION_MODE.to_owned(),
+        }
+    }
+}
+
+impl ClaudeSettings {
+    /// The work folder with a leading `~` replaced by the home folder.
+    #[must_use]
+    pub fn workdir_path(&self) -> PathBuf {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        match self.workdir.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if self.workdir == "~" => home,
+            None => PathBuf::from(&self.workdir),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub send: SendSettings,
+    pub claude: ClaudeSettings,
 }
 
 impl Settings {
@@ -129,6 +174,20 @@ mod tests {
         assert_eq!(s.send_delay("messenger"), Duration::from_secs(2));
         assert_eq!(s.send_delay("whatsapp"), Duration::from_secs(8));
         assert!(s.confirm_reply("imessage"));
+    }
+
+    #[test]
+    fn claude_defaults_are_a_cheap_model_in_manual_mode_in_a_folder_of_its_own() {
+        let c = Settings::default().claude;
+        assert_eq!(
+            (c.model.as_str(), c.permission_mode.as_str()),
+            ("haiku", "default")
+        );
+        assert!(c.workdir_path().ends_with("haste-home"));
+        let s =
+            Settings::parse("[claude]\nworkdir = \"/srv/agent\"\nmodel = \"sonnet\"\n").unwrap();
+        assert_eq!(s.claude.workdir_path(), PathBuf::from("/srv/agent"));
+        assert_eq!(s.claude.permission_mode, "default");
     }
 
     #[test]

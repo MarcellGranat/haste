@@ -615,7 +615,7 @@ The file is one JSON object from a calendar to a colour:
 ```
 
 - A calendar is named by its name or its id; capitals do not matter. `local` is the events that
-  live only in haste (`c` on the Calendar tab, "local only").
+  live only in haste (`n` on the Calendar tab, "local only").
 - A colour is `#rrggbb`, `#rgb` or one of the palette names: rosewater, rose (a vivid one), flamingo, pink, mauve, red,
   maroon, peach, yellow, green, teal, sky, sapphire, blue, lavender.
 - Mauve (the cursor) and red (the line for the time now) are not in the automatic palette, so they
@@ -703,7 +703,7 @@ sends it to the background in the herdr popup, `Ctrl-Q` or `Ctrl-c` quits there)
 |---|---|
 | `1` Today | **Incoming** (top): every channel under the active filter, priority first, then newest. The row under the cursor opens into a three-line box with the start of the newest message. **TODO** (below): open Apple Reminders due today, overdue or without a date. `Tab` switches panes |
 | `2` Channels | The channels with counts, then the other connectors (calendar, reminders) with the time each was last read (`↻`, yellow when overdue, `stopped` in red). `Tab` switches between the list and a channel's threads; `u` reads the provider now, `R` releases and `E` stops a connector. Archived threads are listed too (`⌂ archived`); `A` hides them |
-| `3` Calendar | A Monday-to-Friday week (the coming week on a weekend). `[` `]` change week, `T` this week, `h` `l` move between days, `j` `k` between items. Today is marked and a red line shows the time now. Each calendar has its own colour. `c` adds an event (see below), `Enter` moves or resizes one **here only**, `x` deletes an event that lives only in haste |
+| `3` Calendar | A Monday-to-Friday week (the coming week on a weekend). `[` `]` change week, `T` this week, `h` `l` move between days, `j` `k` between items. Today is marked and a red line shows the time now. Each calendar has its own colour. `n` adds an event (see below), `Enter` moves or resizes one **here only**, `x` deletes an event that lives only in haste |
 | `4` Later | Threads set aside or snoozed, and TODOs with a later date |
 | `5` Outbox | Drafts waiting to be sent and scheduled sends: `s` send now (asks `y`), `t` send later, `u` remove the send time, `d` discard, `m` / `b` settle a NEEDS CHECK send (`m` it is there, `b` it is not) |
 | `6` Muted | Mail from muted senders (hidden everywhere else): `b` lets a sender back, `d` deletes a mail from haste's copy |
@@ -720,6 +720,7 @@ On a thread (Today, or inside a channel), only you can use these keys:
 | `g` | put aside / bring back (aside threads show with `◌` in Channels and wait on the Later tab) |
 | `p` | toggle priority (`★`, sorted first); `P` makes the sender a priority sender |
 | `s` | snooze with a popup: In 3 hours, Tomorrow morning, Next Monday, or type `3h`, `2d`, `1w` |
+| `c` | copy: the next key picks what. `c` sender + subject, `b` every message as markdown, `l` the last message, `a` types the thread into Claude Code (screen 4) |
 | `t` | turn the thread into a TODO. One key picks when: `Enter` the suggestion (a `YYYY-MM-DD` date in the subject at 09:00, otherwise tomorrow morning), `m` tomorrow morning, `w` next week, `l` in three hours, `n` no date, `c` type a date. The reminder is created at once: only agents' actions wait for approval |
 | `x` | mute: the sender goes into `.haste_ignore` and the thread leaves Today and Channels (see below) |
 | `f` | next preset filter |
@@ -742,7 +743,7 @@ done. They stay listed, struck through, for **10 seconds** (`e` again takes it b
 completes them in Reminders. Closing the TUI finishes the ones still waiting. Finishing a task also
 creates a **follow-up**: a task named `Follow-up: <the same title>`, due in a week, with the same
 labels, length and priority. `E` finishes without a follow-up, and finishing a follow-up (a title that
-starts with `Follow-up`) never makes another one. `c` makes a new TODO,
+starts with `Follow-up`) never makes another one. `n` makes a new TODO,
 `Enter` edits one (title, date, repeat, how long it takes on the calendar, early alert, priority,
 labels, files), `s` snoozes (the new due time is written to Reminders), `g` sets one aside (local).
 

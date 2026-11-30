@@ -21,6 +21,8 @@ use crate::settings::ClaudeSettings;
 pub const PROGRAM: &str = "claude";
 /// Lines of scrollback the emulator keeps.
 const SCROLLBACK: usize = 2000;
+/// How long a freshly started Claude Code gets before text is typed into it.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 /// What the reader thread takes from the pseudo-terminal at once.
 const READ_CHUNK: usize = 8192;
 /// Allowed without asking: read threads, reminders and events from haste, create a draft, an
@@ -209,6 +211,7 @@ pub struct Panel {
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
     size: (u16, u16),
+    started: std::time::Instant,
 }
 
 /// The agent's token file, which has to exist before the panel starts.
@@ -365,6 +368,7 @@ impl Panel {
             writer,
             child,
             size: (rows, cols),
+            started: std::time::Instant::now(),
         })
     }
 
@@ -389,6 +393,20 @@ impl Panel {
         if let Ok(mut p) = self.screen.parser.lock() {
             p.set_size(rows, cols);
         }
+    }
+
+    /// Claude Code has had time to start and read its input.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.started.elapsed() >= START_WAIT
+    }
+
+    /// Types `text` into Claude Code's input as a paste, without pressing Enter.
+    pub fn paste(&mut self, text: &str) {
+        let _ = self.writer.write_all(b"\x1b[200~");
+        let _ = self.writer.write_all(text.as_bytes());
+        let _ = self.writer.write_all(b"\x1b[201~");
+        let _ = self.writer.flush();
     }
 
     /// Sends one key to Claude Code.

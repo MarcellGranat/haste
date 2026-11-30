@@ -384,6 +384,15 @@ pub enum Effect {
     CopyText {
         text: String,
     },
+    /// `c` then `c`, `b` or `l`: copy the sender, every message or the last one of this thread.
+    CopyThread {
+        thread_id: String,
+        what: crate::copy::CopyWhat,
+    },
+    /// `c` then `a`: type this thread into Claude Code's input (screen 4).
+    AskAgent {
+        thread_id: String,
+    },
     /// Add a calendar event: to this Google calendar, or here only when `None`.
     CreateEvent {
         calendar: Option<String>,
@@ -722,6 +731,10 @@ pub struct App {
     pub claude_selected: usize,
     /// The Claude panel's terminal, once it was started.
     pub claude: Option<crate::claude::Screen>,
+    /// `c` was pressed: the next key says what to copy (c, b, l) or to hand to the agent (a).
+    pub copy_pending: bool,
+    /// Text for Claude Code's input, typed into the panel as soon as it is ready.
+    pub agent_input: Option<String>,
     /// Show only warnings and errors.
     pub logs_problems: bool,
     /// Rows the list on screen shows (set while drawing), for Ctrl-d and Ctrl-u.
@@ -900,6 +913,8 @@ impl App {
             logs_selected: 0,
             claude_selected: 0,
             claude: None,
+            copy_pending: false,
+            agent_input: None,
             logs_problems: false,
             list_rows: Cell::new(0),
             channels_selected: 0,
@@ -1587,6 +1602,11 @@ impl App {
 
     /// Handle one key press; returns an effect for the caller to run against the daemon.
     pub fn handle_key(&mut self, key: Key) -> Option<Effect> {
+        // the key after `c`
+        if self.copy_pending {
+            self.copy_pending = false;
+            return self.key_copy(key);
+        }
         // Ctrl-o in a text field opens the emoji keyboard (Ctrl-e is the end of the line)
         if key == Key::Ctrl('o') && self.takes_emoji() {
             self.mode = Mode::Emoji {
@@ -1736,6 +1756,26 @@ impl App {
         self.clamp();
     }
 
+    /// The key after `c`: what to copy from the thread under the cursor, or from the open one.
+    fn key_copy(&mut self, key: Key) -> Option<Effect> {
+        use crate::copy::CopyWhat;
+        let thread_id = match (&self.mode, &self.reader) {
+            (Mode::Read, Some(r)) => Some(r.view.thread.id.clone()),
+            _ => self.selected_thread().map(|t| t.thread.id.clone()),
+        }?;
+        let what = match key {
+            Key::Char('c') => CopyWhat::SenderAndSubject,
+            Key::Char('b') => CopyWhat::AllMessages,
+            Key::Char('l') => CopyWhat::LastMessage,
+            Key::Char('a') => return Some(Effect::AskAgent { thread_id }),
+            _ => {
+                self.status = "copy cancelled".into();
+                return None;
+            }
+        };
+        Some(Effect::CopyThread { thread_id, what })
+    }
+
     fn key_normal(&mut self, key: Key) -> Option<Effect> {
         let thread_view = (self.view == View::Today && self.today_focus == TodayFocus::Inbox)
             || (self.view == View::Channels && self.channel_inner)
@@ -1859,7 +1899,7 @@ impl App {
                 None => {}
             },
             // a new event, whatever is under the cursor
-            Key::Char('c') if self.view == View::Calendar => self.start_new_event(),
+            Key::Char('n') if self.view == View::Calendar => self.start_new_event(),
             Key::Char('h') | Key::Left if self.view == View::Calendar => {
                 self.calendar_day_step(false);
             }
@@ -1867,7 +1907,10 @@ impl App {
                 self.calendar_day_step(true);
             }
             // a new TODO: the same popup as `t` on a mail, with nothing filled in
-            Key::Char('c') if self.on_todos() => self.start_new_todo(),
+            Key::Char('n') if self.on_todos() => self.start_new_todo(),
+            // copy: the next key says what (c sender + subject, b all messages, l the last one,
+            // a hand it to the agent)
+            Key::Char('c') if thread_view => self.copy_pending = true,
             Key::Char('l') if thread_view => return self.start_labels(),
             Key::Char('f') if matches!(self.view, View::Today | View::Channels) => {
                 self.cycle_filter();
@@ -2543,7 +2586,7 @@ impl App {
             Key::Esc | Key::Enter | Key::Char('q' | 'h') => self.close_reader(),
             // the number keys change the screen from an open thread too; only typing a reply
             // (the compose modes) keeps them for the text
-            Key::Char(c @ '1'..='7') => {
+            Key::Char(c @ '1'..='8') => {
                 if let Some(view) = View::for_digit(c) {
                     self.close_reader();
                     self.view = view;
@@ -2659,6 +2702,7 @@ impl App {
                     );
                 }
             }
+            Key::Char('c') => self.copy_pending = true,
             Key::Char('y') => {
                 if let Some(m) = reader.messages.get(reader.selected) {
                     let text = crate::chat::displayed_text(&m.body_text);
@@ -3490,7 +3534,7 @@ impl App {
         .then(|| thread_id.clone())
     }
 
-    /// `c` on a TODO pane: the reminder popup with no thread and no suggested title.
+    /// `n` on a TODO pane: the reminder popup with no thread and no suggested title.
     fn start_new_todo(&mut self) {
         self.remind = Some(Box::new(crate::remind::RemindForm::new(
             None,
@@ -5645,11 +5689,45 @@ mod tests {
     }
 
     #[test]
-    fn c_on_the_todo_pane_opens_the_reminder_popup_with_nothing_filled_in() {
+    fn c_then_c_b_l_or_a_copies_the_thread_or_hands_it_to_the_agent() {
+        use crate::copy::CopyWhat;
+        let mut app = inbox_app();
+        let id = app.selected_thread().unwrap().thread.id.clone();
+        for (key, want) in [
+            ('c', CopyWhat::SenderAndSubject),
+            ('b', CopyWhat::AllMessages),
+            ('l', CopyWhat::LastMessage),
+        ] {
+            assert!(app.handle_key(Key::Char('c')).is_none());
+            assert!(app.copy_pending, "the helper shows the choices");
+            assert_eq!(
+                app.handle_key(Key::Char(key)),
+                Some(Effect::CopyThread {
+                    thread_id: id.clone(),
+                    what: want
+                })
+            );
+            assert!(!app.copy_pending);
+        }
+        app.handle_key(Key::Char('c'));
+        assert_eq!(
+            app.handle_key(Key::Char('a')),
+            Some(Effect::AskAgent {
+                thread_id: id.clone()
+            })
+        );
+        // anything else cancels
+        app.handle_key(Key::Char('c'));
+        assert!(app.handle_key(Key::Char('z')).is_none());
+        assert!(!app.copy_pending);
+    }
+
+    #[test]
+    fn n_on_the_todo_pane_opens_the_reminder_popup_with_nothing_filled_in() {
         let mut app = App::new();
         app.known_labels = vec!["haste".into()];
         app.today_focus = TodayFocus::Todo;
-        press(&mut app, "c");
+        press(&mut app, "n");
         assert_eq!(app.mode, Mode::RemindForm);
         let form = app.remind.as_ref().unwrap();
         assert!(form.title.is_empty() && form.suggestion.is_empty());
@@ -6372,14 +6450,14 @@ mod tests {
     }
 
     #[test]
-    fn c_on_the_calendar_opens_the_new_event_popup_with_local_only_and_adds_the_event() {
+    fn n_on_the_calendar_opens_the_new_event_popup_with_local_only_and_adds_the_event() {
         let mut app = App::new();
         let now = haste_core::time::now_secs();
         pin_week(&mut app, on_a_weekday(now, 3_600));
         app.set_events(vec![event_view("e1", on_a_weekday(now, 3_600), 60, false)]);
         press(&mut app, "3");
         assert_eq!(app.view, View::Calendar);
-        press(&mut app, "c");
+        press(&mut app, "n");
         assert_eq!(app.mode, Mode::NewEvent);
         let form = app.new_event.as_ref().unwrap();
         assert_eq!(form.calendar(), None, "local only is the default");
@@ -6414,7 +6492,7 @@ mod tests {
     fn escape_closes_the_new_event_popup_and_a_google_calendar_can_be_picked() {
         let mut app = App::new();
         app.view = View::Calendar;
-        press(&mut app, "c");
+        press(&mut app, "n");
         assert_eq!(app.mode, Mode::NewEvent);
         assert!(app.handle_key(Key::Esc).is_none());
         assert_eq!(app.mode, Mode::Normal);
@@ -6422,7 +6500,7 @@ mod tests {
         let now = haste_core::time::now_secs();
         pin_week(&mut app, on_a_weekday(now, 3_600));
         app.set_events(vec![event_view("e1", on_a_weekday(now, 3_600), 60, false)]);
-        press(&mut app, "c");
+        press(&mut app, "n");
         app.handle_key(Key::Down);
         app.handle_key(Key::Enter);
         for c in "Lunch".chars() {

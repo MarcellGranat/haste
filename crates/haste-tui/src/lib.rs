@@ -7,6 +7,7 @@ pub mod chat;
 pub mod claude;
 pub mod client;
 pub mod compose;
+pub mod copy;
 pub mod datefield;
 pub mod durfield;
 pub mod editor;

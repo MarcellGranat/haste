@@ -16,6 +16,27 @@ const CLAUDE_POLL: Duration = Duration::from_millis(30);
 /// Rows of the screen that are not Claude Code's: the header and the two footer lines.
 const CHROME_ROWS: u16 = 3;
 
+/// The thread and its messages for a copy: the open one, or read from the daemon.
+fn thread_for_copy(
+    app: &App,
+    client: &Client,
+    thread_id: &str,
+) -> Option<(haste_proto::ThreadView, Vec<haste_core::model::Message>)> {
+    if let Some(r) = app
+        .reader
+        .as_ref()
+        .filter(|r| r.view.thread.id == thread_id)
+    {
+        return Some((r.view.clone(), r.messages.clone()));
+    }
+    match client.call(RequestBody::ThreadShow {
+        thread_id: thread_id.to_owned(),
+    }) {
+        Ok(Response::Thread { view, messages, .. }) => Some((view, messages)),
+        _ => None,
+    }
+}
+
 /// A key while the Claude panel is open: Ctrl-] leaves, anything else goes to Claude Code
 /// (Enter starts it again once it has stopped).
 fn claude_key(
@@ -656,6 +677,8 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             | Effect::ReloadThread { .. }
             | Effect::LoadOlder { .. }
             | Effect::CopyText { .. }
+            | Effect::CopyThread { .. }
+            | Effect::AskAgent { .. }
             | Effect::OpenAndReply { .. }
     );
     match effect {
@@ -829,6 +852,29 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             }
             return false;
         }
+        Effect::CopyThread { thread_id, what } => {
+            app.status = match thread_for_copy(app, client, &thread_id) {
+                Some((view, messages)) => {
+                    match haste_tui::copy::text_for(what, &view, &messages, app.tz_offset) {
+                        Some(text) => match copy_to_clipboard(&text) {
+                            Ok(()) => format!("copied {} characters", text.chars().count()),
+                            Err(e) => format!("not copied: {e}"),
+                        },
+                        None => "nothing to copy in this thread".into(),
+                    }
+                }
+                None => "the thread could not be read".into(),
+            };
+        }
+        Effect::AskAgent { thread_id } => match thread_for_copy(app, client, &thread_id) {
+            Some((view, messages)) => {
+                app.agent_input = Some(haste_tui::copy::for_agent(&view, &messages, app.tz_offset));
+                app.view = haste_tui::app::View::Claude;
+                app.status =
+                    "typed into the agent's input: add your question and press Enter".into();
+            }
+            None => app.status = "the thread could not be read".into(),
+        },
         Effect::CopyText { text } => {
             app.status = match copy_to_clipboard(&text) {
                 Ok(()) => format!("copied {} characters", text.chars().count()),
@@ -1722,6 +1768,13 @@ fn main() -> io::Result<()> {
                             app.status = format!("cannot start {program}: {e}");
                             app.view = haste_tui::app::View::Today;
                         }
+                    }
+                }
+            }
+            if app.view == haste_tui::app::View::Claude && app.agent_input.is_some() {
+                if let Some(panel) = claude_panel.as_mut().filter(|p| p.ready()) {
+                    if let Some(text) = app.agent_input.take() {
+                        panel.paste(&text);
                     }
                 }
             }

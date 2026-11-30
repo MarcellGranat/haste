@@ -799,6 +799,16 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 /// `(key, what)` hints for the footer, depending on where the cursor is.
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    // after `c`: what the next key copies
+    if app.copy_pending {
+        return vec![
+            ("c", "sender + subject"),
+            ("b", "all messages (markdown)"),
+            ("l", "last message"),
+            ("a", "to the agent"),
+            ("Esc", "cancel"),
+        ];
+    }
     if app.mode == Mode::Read {
         return vec![
             ("j/k", "message"),
@@ -829,7 +839,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             vec![
                 ("Enter", "edit"),
                 ("d", "duration"),
-                ("c", "new"),
+                ("n", "new"),
                 ("Space", "select"),
                 ("e", "done + follow-up"),
                 ("E", "done, no follow-up"),
@@ -860,7 +870,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         View::Calendar => {
             let mut h = vec![
                 ("j/k", "move"),
-                ("c", "new event"),
+                ("n", "new event"),
                 ("x", "delete (local only)"),
                 ("[ ]", "week"),
                 ("T", "this week"),
@@ -882,7 +892,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         View::Later if app.later_focus == TodayFocus::Todo => vec![
             ("Enter", "edit"),
             ("d", "duration"),
-            ("c", "new"),
+            ("n", "new"),
             ("Space", "select"),
             ("e", "done + follow-up"),
             ("E", "done, no follow-up"),
@@ -3384,10 +3394,10 @@ mod tests {
     #[test]
     fn the_cursor_sits_right_after_the_typed_title_not_a_cell_further() {
         let mut app = App::new();
-        app.handle_key(Key::Char('c')); // not a thread view: opens nothing
+        app.handle_key(Key::Char('n')); // not a thread view: opens nothing
         app.view = crate::app::View::Today;
         app.today_focus = crate::app::TodayFocus::Todo;
-        app.handle_key(Key::Char('c'));
+        app.handle_key(Key::Char('n'));
         for c in "abc".chars() {
             app.handle_key(Key::Char(c));
         }
@@ -4181,7 +4191,7 @@ mod tests {
     fn the_new_event_popup_offers_local_only_first_and_says_what_it_does() {
         let mut app = App::new();
         app.view = crate::app::View::Calendar;
-        app.handle_key(crate::app::Key::Char('c'));
+        app.handle_key(crate::app::Key::Char('n'));
         let text = render(&app);
         for needle in [
             "New event",

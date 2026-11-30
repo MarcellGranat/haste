@@ -1268,6 +1268,14 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             then,
             replaces,
         } => save_reply(app, client, thread_id, body, &attachments, then, replaces),
+        Effect::SaveNewMail {
+            source,
+            to,
+            subject,
+            body,
+            attachments,
+            then,
+        } => save_new_mail(app, client, source, to, subject, body, &attachments, then),
         Effect::Schedule { id, at } => {
             app.status = match describe(client.call(RequestBody::ScheduleSend {
                 proposal_id: id,
@@ -1474,6 +1482,72 @@ fn preview_attachment(app: &mut App, client: &Client, message_id: &str, index: u
     }
 }
 
+/// A new mail written in the editor becomes a draft (and so a Gmail draft), approved right away
+/// because the human wrote it; sending stays the human's separate step, here after a question.
+#[allow(clippy::too_many_arguments)]
+fn save_new_mail(
+    app: &mut App,
+    client: &Client,
+    source: String,
+    to: String,
+    subject: String,
+    body: String,
+    attachments: &[std::path::PathBuf],
+    then: haste_tui::app::AfterSave,
+) {
+    use haste_tui::app::AfterSave;
+    let names = match store_for_send(attachments) {
+        Ok(n) => n,
+        Err(e) => {
+            app.status = format!("message not saved, {e}");
+            return;
+        }
+    };
+    let key = format!("tui-new-{}", haste_core::time::now_secs());
+    let proposed = client.call(RequestBody::Propose {
+        payload: haste_core::proposal::Payload::Draft {
+            to: Some(to),
+            body,
+            attachments: names,
+            subject: Some(subject),
+            source: Some(source),
+        },
+        thread_id: None,
+        idempotency_key: key,
+        hints: None,
+    });
+    let id = match proposed {
+        Ok(Response::Proposal { proposal }) => proposal.id,
+        other => {
+            app.status = describe(other)
+                .err()
+                .unwrap_or_else(|| "no proposal".into());
+            return;
+        }
+    };
+    if let Err(e) = describe(client.call(RequestBody::Approve {
+        proposal_id: id.clone(),
+        acknowledge_stale: false,
+    })) {
+        app.status = format!("message not saved: {e}");
+        return;
+    }
+    match then {
+        AfterSave::Send => match client.call(RequestBody::SendPreview {
+            proposal_id: id.clone(),
+        }) {
+            Ok(Response::SendPreview { preview }) => app.show_send_preview(&id, preview),
+            other => {
+                app.status = format!(
+                    "not sent, the message is a draft in the Outbox (5): {}",
+                    describe(other).err().unwrap_or_else(|| "no preview".into())
+                );
+            }
+        },
+        _ => app.status = "kept as a draft in the Outbox (5), and in Gmail's drafts".into(),
+    }
+}
+
 fn save_reply(
     app: &mut App,
     client: &Client,
@@ -1591,6 +1665,8 @@ fn run_draft(
 ) -> Result<String, String> {
     let proposal = match client.call(RequestBody::Propose {
         payload: haste_core::proposal::Payload::Draft {
+            subject: None,
+            source: None,
             to: None,
             body,
             attachments,

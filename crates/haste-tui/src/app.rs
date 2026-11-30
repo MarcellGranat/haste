@@ -389,6 +389,15 @@ pub enum Effect {
         thread_id: String,
         what: crate::copy::CopyWhat,
     },
+    /// A new mail (no thread) written in the editor: kept as a draft, or sent after the question.
+    SaveNewMail {
+        source: String,
+        to: String,
+        subject: String,
+        body: String,
+        attachments: Vec<std::path::PathBuf>,
+        then: AfterSave,
+    },
     /// `c` then `a`: type this thread into Claude Code's input (screen 4).
     AskAgent {
         thread_id: String,
@@ -524,6 +533,8 @@ pub enum Effect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Normal,
+    /// `n` on a thread list: pick a channel, then the recipients or the chat.
+    NewMessage,
     /// Picking an emoji to react to a chat message (`+` in the reader).
     React {
         message_id: String,
@@ -733,6 +744,8 @@ pub struct App {
     pub claude: Option<crate::claude::Screen>,
     /// `c` was pressed: the next key says what to copy (c, b, l) or to hand to the agent (a).
     pub copy_pending: bool,
+    /// The new-message picker (`n` on a thread list).
+    pub new_message: Option<Box<crate::newmessage::NewMessage>>,
     /// Text for Claude Code's input, typed into the panel as soon as it is ready.
     pub agent_input: Option<String>,
     /// Show only warnings and errors.
@@ -914,6 +927,7 @@ impl App {
             claude_selected: 0,
             claude: None,
             copy_pending: false,
+            new_message: None,
             agent_input: None,
             logs_problems: false,
             list_rows: Cell::new(0),
@@ -1637,6 +1651,7 @@ impl App {
             Mode::Rewrite => self.key_rewrite(key),
             Mode::Label => self.key_label(key),
             Mode::React { message_id } => self.key_react(key, &message_id),
+            Mode::NewMessage => self.key_new_message(key),
             Mode::Attachments => self.key_attachments(key),
             Mode::Preview => self.key_preview(key),
             Mode::Snooze {
@@ -1754,6 +1769,95 @@ impl App {
         self.later_selected = 0;
         self.muted_selected = 0;
         self.clamp();
+    }
+
+    /// `n` on a thread list: the picker for a new message.
+    fn start_new_message(&mut self) {
+        use crate::newmessage::{bare_address, NewMessage, CHANNELS};
+        let known: Vec<&str> = self.connectors.iter().map(|c| c.source.as_str()).collect();
+        let channels: Vec<_> = CHANNELS
+            .iter()
+            .filter(|c| known.is_empty() || known.contains(&c.source))
+            .cloned()
+            .collect();
+        let mut people_of = Vec::new();
+        let mut chats_of = Vec::new();
+        for ch in &channels {
+            let threads = self
+                .threads
+                .iter()
+                .filter(|t| t.thread.source.as_name() == ch.source);
+            if ch.mail {
+                // the people mail was exchanged with, the most frequent first
+                let mut count: std::collections::BTreeMap<String, (usize, String)> =
+                    std::collections::BTreeMap::new();
+                for t in threads {
+                    for who in t.thread.participants.iter().chain(t.sender.iter()) {
+                        if let Some(address) = bare_address(who) {
+                            let entry = count
+                                .entry(address)
+                                .or_insert_with(|| (0, inbox::sanitize(who)));
+                            entry.0 += 1;
+                        }
+                    }
+                }
+                let mut people: Vec<(usize, String, String)> = count
+                    .into_iter()
+                    .map(|(address, (n, shown))| (n, shown, address))
+                    .collect();
+                people.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+                people_of.push((
+                    ch.source,
+                    people.into_iter().map(|(_, s, a)| (s, a)).collect(),
+                ));
+            } else {
+                let mut chats: Vec<(i64, String, String)> = threads
+                    .map(|t| {
+                        (
+                            t.thread.last_activity_at,
+                            t.thread.id.clone(),
+                            inbox::sanitize(&t.thread.subject).replace('\n', " "),
+                        )
+                    })
+                    .collect();
+                chats.sort_by_key(|c| std::cmp::Reverse(c.0));
+                chats_of.push((
+                    ch.source,
+                    chats.into_iter().map(|(_, i, t)| (i, t)).collect(),
+                ));
+            }
+        }
+        self.new_message = Some(Box::new(NewMessage::new(channels, people_of, chats_of)));
+        self.mode = Mode::NewMessage;
+    }
+
+    fn key_new_message(&mut self, key: Key) -> Option<Effect> {
+        use crate::newmessage::Outcome;
+        let picker = self.new_message.as_mut()?;
+        match picker.handle(key) {
+            Outcome::Open => None,
+            Outcome::Cancel => {
+                self.new_message = None;
+                self.mode = self.back_mode();
+                None
+            }
+            Outcome::OpenThread { thread_id } => {
+                self.new_message = None;
+                self.mode = self.back_mode();
+                Some(Effect::OpenThread { thread_id })
+            }
+            Outcome::Compose { source, to } => {
+                let label = picker
+                    .channels
+                    .iter()
+                    .find(|c| c.source == source)
+                    .map_or(source, |c| c.label);
+                self.compose = Some(Box::new(Compose::new_mail(source, label, &to)));
+                self.new_message = None;
+                self.mode = Mode::Compose;
+                None
+            }
+        }
     }
 
     /// The key after `c`: what to copy from the thread under the cursor, or from the open one.
@@ -1908,6 +2012,8 @@ impl App {
             }
             // a new TODO: the same popup as `t` on a mail, with nothing filled in
             Key::Char('n') if self.on_todos() => self.start_new_todo(),
+            // a new message: the channel, then who to (mail) or which chat (chats)
+            Key::Char('n') if thread_view => self.start_new_message(),
             // copy: the next key says what (c sender + subject, b all messages, l the last one,
             // a hand it to the agent)
             Key::Char('c') if thread_view => self.copy_pending = true,
@@ -3129,6 +3235,31 @@ impl App {
                     replaces: self.editing_draft.take(),
                 }
             }
+            ComposeKind::NewMail { source } => {
+                let to = c.fields[0].area.text().trim().to_owned();
+                let subject = c.fields[1].area.text().trim().to_owned();
+                let body = c.fields[2].area.text().trim().to_owned();
+                if haste_core::send::split_recipients(&to).is_empty() {
+                    self.status = "who is it to? the To line is empty".into();
+                    return None;
+                }
+                if subject.is_empty() {
+                    self.status = "the subject is empty".into();
+                    return None;
+                }
+                if body.is_empty() {
+                    self.status = "the message is empty".into();
+                    return None;
+                }
+                Effect::SaveNewMail {
+                    source: source.clone(),
+                    to,
+                    subject,
+                    body,
+                    attachments,
+                    then,
+                }
+            }
             ComposeKind::Todo { reminder_id } => {
                 let title = c.field("Title").map(|a| a.text()).unwrap_or_default();
                 let title = title.trim().to_owned();
@@ -3956,6 +4087,8 @@ mod tests {
             idempotency_key: id.into(),
             principal_id: principal.into(),
             payload: Payload::Draft {
+                subject: None,
+                source: None,
                 attachments: Vec::new(),
                 to: Some("ana@x.org".into()),
                 body: "hello".into(),
@@ -5266,6 +5399,8 @@ mod tests {
         assert!(app.draft_for("t1").is_none());
         let mut p = proposal("d1", "me", ProposalState::Approved, false);
         p.payload = Payload::Draft {
+            subject: None,
+            source: None,
             to: None,
             body: "half written".into(),
             attachments: Vec::new(),
@@ -5664,8 +5799,10 @@ mod tests {
     fn n_is_not_a_thread_key_l_opens_labels_and_enter_edits_a_todo() {
         let mut app = App::new();
         app.set_threads(vec![mail_thread("t1", "Budget", &["a@x.org"], 100)]);
-        // notes belong to TODO items now: n does nothing on a thread
+        // n on a thread list starts a new message (the picker), Esc leaves it
         assert!(press(&mut app, "n").is_empty());
+        assert_eq!(app.mode, Mode::NewMessage);
+        app.handle_key(Key::Esc);
         assert_eq!(app.mode, Mode::Normal);
         // l: the daemon-side candidates are asked for, then picked
         assert_eq!(
@@ -5720,6 +5857,53 @@ mod tests {
         app.handle_key(Key::Char('c'));
         assert!(app.handle_key(Key::Char('z')).is_none());
         assert!(!app.copy_pending);
+    }
+
+    #[test]
+    fn n_on_a_thread_list_starts_a_new_email_with_the_picked_recipients_and_saves_it() {
+        let mut app = inbox_app();
+        assert!(app.handle_key(Key::Char('n')).is_none());
+        assert_eq!(app.mode, Mode::NewMessage);
+        // Gmail first; its people come from the threads on screen
+        app.handle_key(Key::Enter);
+        press(&mut app, "a@x");
+        app.handle_key(Key::Enter);
+        assert_eq!(app.new_message.as_ref().unwrap().chosen, ["a@x.com"]);
+        app.handle_key(Key::Enter); // an empty line, with someone picked, goes on
+        assert_eq!(app.mode, Mode::Compose);
+        let c = app.compose.as_ref().unwrap();
+        assert!(matches!(
+            c.kind,
+            crate::compose::ComposeKind::NewMail { .. }
+        ));
+        assert_eq!(c.fields[0].area.text(), "a@x.com");
+        assert_eq!(c.focus, 1, "the subject comes next");
+        // nothing is saved without a subject and a text
+        assert!(app.handle_key(Key::Ctrl('s')).is_none());
+        press(&mut app, "Lunch");
+        app.handle_key(Key::Tab);
+        press(&mut app, "Friday?");
+        let Some(Effect::SaveNewMail {
+            source,
+            to,
+            subject,
+            body,
+            then,
+            ..
+        }) = app.handle_key(Key::Ctrl('s'))
+        else {
+            panic!("expected SaveNewMail");
+        };
+        assert_eq!(
+            (
+                source.as_str(),
+                to.as_str(),
+                subject.as_str(),
+                body.as_str()
+            ),
+            ("gmail", "a@x.com", "Lunch", "Friday?")
+        );
+        assert_eq!(then, AfterSave::Draft);
     }
 
     #[test]
@@ -7003,6 +7187,8 @@ pub mod tests_support {
             idempotency_key: "p9".into(),
             principal_id: "human".into(),
             payload: Payload::Draft {
+                subject: None,
+                source: None,
                 attachments: Vec::new(),
                 to: None,
                 body: body.into(),

@@ -17,6 +17,7 @@ pub mod eventnew;
 pub mod extract;
 pub mod inbox;
 pub mod logs;
+pub mod newmessage;
 pub mod remind;
 pub mod rewrite;
 pub mod settings;

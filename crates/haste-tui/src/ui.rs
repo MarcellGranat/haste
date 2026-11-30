@@ -61,6 +61,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     if *base == Mode::RemindForm {
         draw_remind(frame, app, frame.area());
     }
+    if *base == Mode::NewMessage {
+        draw_new_message(frame, app, frame.area());
+    }
     if *base == Mode::EventEdit {
         draw_event_edit(frame, app, frame.area());
     }
@@ -529,6 +532,77 @@ fn draw_emoji(frame: &mut Frame<'_>, area: Rect, title: &str) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// The new-message picker: the channels, then the people (or chats) to choose from.
+fn draw_new_message(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    use crate::newmessage::{Step, VISIBLE};
+    let Some(picker) = &app.new_message else {
+        return;
+    };
+    let rows = match picker.step {
+        Step::Channel => picker.channels.len(),
+        _ => picker.matches().len().min(VISIBLE),
+    };
+    let height = u16::try_from(rows).unwrap_or(8) + 6;
+    let rect = centered(area, 72, height.min(area.height));
+    frame.render_widget(Clear, rect);
+    let title = match picker.step {
+        Step::Channel => " New message · channel · Enter · Esc ",
+        Step::Recipients => " New email · type to find · Enter adds · empty Enter goes on · Esc ",
+        Step::Chat => " Open a chat · type to find · Enter opens · Esc ",
+    };
+    let block = theme::panel(title).border_style(pane_border(true));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    if picker.step != Step::Channel {
+        let mut spans = Vec::new();
+        for who in &picker.chosen {
+            spans.push(Span::styled(
+                format!(" {who} "),
+                Style::new().fg(theme::BASE).bg(theme::MAUVE),
+            ));
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled("› ", Style::new().fg(theme::MAUVE)));
+        spans.push(Span::styled(
+            picker.input.clone(),
+            Style::new().fg(theme::TEXT),
+        ));
+        lines.push(Line::from(spans));
+        lines.push(Line::raw(""));
+    }
+    let items: Vec<(String, String)> = match picker.step {
+        Step::Channel => picker
+            .channels
+            .iter()
+            .map(|c| (c.label.to_owned(), String::new()))
+            .collect(),
+        _ => picker.matches().into_iter().take(VISIBLE).collect(),
+    };
+    let selected = match picker.step {
+        Step::Channel => picker.channel,
+        _ => picker.selected,
+    };
+    for (i, (shown, _)) in items.iter().enumerate() {
+        let style = if i == selected {
+            theme::selected()
+        } else {
+            Style::new().fg(theme::TEXT)
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{} {shown}", if i == selected { "▌" } else { " " }),
+            style,
+        )));
+    }
+    if items.is_empty() && picker.step != Step::Channel {
+        lines.push(Line::from(Span::styled(
+            "nobody fits: type a full address and press Enter",
+            theme::muted(),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_attachments(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let Some(menu) = &app.attach else {
         return;
@@ -799,6 +873,9 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 /// `(key, what)` hints for the footer, depending on where the cursor is.
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    if app.mode == Mode::NewMessage {
+        return vec![("Enter", "choose"), ("Esc", "cancel")];
+    }
     // after `c`: what the next key copies
     if app.copy_pending {
         return vec![
@@ -833,6 +910,8 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         ("x", "mute"),
         ("b", "accept sender"),
         ("f", "filter"),
+        ("n", "new message"),
+        ("c", "copy"),
     ];
     match app.view {
         View::Today if app.today_focus == TodayFocus::Todo => {
@@ -3394,7 +3473,6 @@ mod tests {
     #[test]
     fn the_cursor_sits_right_after_the_typed_title_not_a_cell_further() {
         let mut app = App::new();
-        app.handle_key(Key::Char('n')); // not a thread view: opens nothing
         app.view = crate::app::View::Today;
         app.today_focus = crate::app::TodayFocus::Todo;
         app.handle_key(Key::Char('n'));
@@ -3644,6 +3722,8 @@ mod tests {
             idempotency_key: "k".into(),
             principal_id: "me".into(),
             payload: haste_core::proposal::Payload::Draft {
+                subject: None,
+                source: None,
                 to: None,
                 body: "hi".into(),
                 attachments: Vec::new(),

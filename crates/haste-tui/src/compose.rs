@@ -20,6 +20,8 @@ pub enum ComposeKind {
     Reply { thread_id: String },
     /// A TODO: a new one, or an edit of an existing reminder.
     Todo { reminder_id: Option<String> },
+    /// A new mail message (no thread), from this source (`Source::as_name`).
+    NewMail { source: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +107,38 @@ impl Compose {
         }
     }
 
+    /// A new mail: recipients (comma separated), subject and text.
+    #[must_use]
+    pub fn new_mail(source: &str, label: &str, to: &[String]) -> Self {
+        Self {
+            kind: ComposeKind::NewMail {
+                source: source.to_owned(),
+            },
+            heading: format!("New email · {label}"),
+            fields: vec![
+                Field {
+                    label: "To (addresses separated by commas)",
+                    area: TextArea::new(&to.join(", "), false),
+                },
+                Field {
+                    label: "Subject",
+                    area: TextArea::new("", false),
+                },
+                Field {
+                    label: "Message (Ctrl-S keeps a draft, Ctrl-Enter sends)",
+                    area: TextArea::new("", true),
+                },
+            ],
+            // the recipients are picked already: the subject comes next
+            focus: 1,
+            attachments: Vec::new(),
+            picker: None,
+            help: false,
+            suggestion: None,
+            before_rewrite: None,
+        }
+    }
+
     /// A TODO form. `due` is the date text shown in the field (empty = no date).
     #[must_use]
     pub fn todo(reminder_id: Option<String>, title: &str, due: &str) -> Self {
@@ -152,6 +186,7 @@ impl Compose {
         let multiline = self.fields[self.focus].area.lines().len() > 1
             || matches!(self.kind, ComposeKind::Reply { .. })
             || self.fields[self.focus].label.starts_with("Note")
+            || self.fields[self.focus].label.starts_with("Message")
             || self.fields[self.focus].label.starts_with("Add");
         let text = text.trim_end_matches('\n');
         self.fields[self.focus].area = TextArea::new(text, multiline);
@@ -270,6 +305,10 @@ impl Compose {
             if let Some(outcome) = self.handle_reply_key(key) {
                 return outcome;
             }
+        }
+        // a new mail: Ctrl-S keeps the draft, Ctrl-Enter (or Ctrl-J) goes on to the send question
+        if matches!(self.kind, ComposeKind::NewMail { .. }) && key == Key::Ctrl('s') {
+            return ComposeOutcome::Save;
         }
         match key {
             Key::Esc => return ComposeOutcome::Cancel,

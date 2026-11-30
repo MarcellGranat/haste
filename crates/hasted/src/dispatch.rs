@@ -2803,6 +2803,32 @@ fn create_provider_draft(
     }
 }
 
+/// An agent's new draft becomes an approved draft right away, with its provider draft. If that
+/// is refused, it stays pending for the human.
+fn auto_approve_draft(
+    state: &State,
+    agent: &Principal,
+    proposal: haste_core::Proposal,
+    now: i64,
+) -> haste_core::Proposal {
+    let Ok(out) = state.store.approve_proposal(&proposal.id, false, now) else {
+        return proposal;
+    };
+    state.audit(
+        &agent.id,
+        "proposal.approve",
+        "auto",
+        Some(&proposal.id),
+        None,
+    );
+    let approved = create_provider_draft(state, agent, &out.proposal, now);
+    state.publish(Event::ProposalChanged {
+        proposal_id: approved.id.clone(),
+        state: approved.state,
+    });
+    approved
+}
+
 /// A draft proposal that had a provider draft was withdrawn: remove that draft too (best effort,
 /// audited; a draft already gone counts as removed).
 fn delete_provider_draft(state: &State, actor: &Principal, proposal: &haste_core::Proposal) {
@@ -2907,6 +2933,16 @@ fn propose(
                     state: old.state,
                 });
             }
+            // an agent's draft is a draft at once (Outbox, and at the provider): only the human
+            // can send it or delete it
+            let proposal = if created
+                && principal.kind != PrincipalKind::Human
+                && matches!(proposal.payload, Payload::Draft { .. })
+            {
+                auto_approve_draft(state, principal, proposal, now)
+            } else {
+                proposal
+            };
             Response::Proposal { proposal }
         }
         Err(e) => map_store(&e),

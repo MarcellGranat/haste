@@ -238,9 +238,10 @@ pub fn default_outcome(kind: PrincipalKind, action: Action) -> Outcome {
     match kind {
         PrincipalKind::Human => Outcome::Auto,
         PrincipalKind::Agent => match action {
-            Action::Read | Action::NoteAppend => Outcome::Auto,
-            Action::Draft
-            | Action::Archive
+            // an agent's draft goes straight to the Outbox: the human sends or deletes it, and
+            // sending stays human-only
+            Action::Read | Action::NoteAppend | Action::Draft => Outcome::Auto,
+            Action::Archive
             | Action::Snooze
             | Action::ReminderCreate
             | Action::ReminderComplete
@@ -391,7 +392,7 @@ mod tests {
         let ok = Target::NotePath("people/ana.md".into());
         let cases = [
             (Action::Read, Target::None, Outcome::Auto),
-            (Action::Draft, Target::None, Outcome::Pending),
+            (Action::Draft, Target::None, Outcome::Auto),
             (Action::Archive, Target::None, Outcome::Pending),
             (Action::Snooze, Target::None, Outcome::Pending),
             (Action::ReminderCreate, Target::None, Outcome::Pending),

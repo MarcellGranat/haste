@@ -564,7 +564,8 @@ async fn a_proposal_carries_the_workspace_of_the_agents_pane_as_its_project() {
             (None, None),
             "{key}"
         );
-        assert_eq!(proposal.state, ProposalState::Pending);
+        // an agent's draft is a draft at once
+        assert_eq!(proposal.state, ProposalState::Approved);
     }
     rig.daemon.shutdown().await;
 }

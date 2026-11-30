@@ -158,26 +158,23 @@ async fn synced_thread(h: &Harness) -> String {
         .clone()
 }
 
-async fn draft_proposal(h: &Harness, agent: &str, thread: &str, key: &str) -> String {
-    let r = call_with(
-        h,
-        agent,
-        RequestBody::Propose {
-            payload: Payload::Draft {
-                attachments: Vec::new(),
-                to: None,
-                body: "Noon is great.".into(),
-            },
-            thread_id: Some(thread.to_owned()),
-            idempotency_key: key.into(),
-            hints: None,
+/// A draft proposal that waits for approval (agents' own drafts are approved at once now).
+async fn draft_proposal(h: &Harness, _agent: &str, thread: &str, key: &str) -> String {
+    let new = haste_store::NewProposal {
+        principal_id: "agent-a".into(),
+        idempotency_key: key.into(),
+        payload: Payload::Draft {
+            attachments: Vec::new(),
+            to: None,
+            body: "Noon is great.".into(),
         },
-    )
-    .await;
-    match r {
-        Response::Proposal { proposal } => proposal.id,
-        other => panic!("{other:?}"),
-    }
+        thread_id: Some(thread.to_owned()),
+        now: haste_core::time::now_secs(),
+        ttl_secs: 3600,
+        project: None,
+        origin_machine: None,
+    };
+    h.daemon.state.store.create_proposal(&new).unwrap().0.id
 }
 
 fn drafts_requests(h: &Harness) -> usize {
@@ -504,6 +501,46 @@ async fn only_an_approved_draft_reaches_gmail_and_only_the_human_can_send_it() {
         assert!(!log.contains(secret), "audit leaked {secret}");
     }
     h.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_agents_draft_is_a_draft_at_once_and_only_the_human_can_send_it() {
+    let h = boot().await;
+    let thread = synced_thread(&h).await;
+    let agent = register(&h, "agent-a", PrincipalKind::Agent).await;
+    let r = call_with(
+        &h,
+        &agent,
+        RequestBody::Propose {
+            payload: Payload::Draft {
+                attachments: Vec::new(),
+                to: None,
+                body: "from the agent".into(),
+            },
+            thread_id: Some(thread),
+            idempotency_key: "a1".into(),
+            hints: None,
+        },
+    )
+    .await;
+    let Response::Proposal { proposal } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(proposal.state, ProposalState::Approved);
+    assert_eq!(proposal.result.as_deref(), Some("draft:draft-1"));
+    assert_eq!(draft_calls(&h, "POST"), 1, "the Gmail draft exists");
+    let sent = call_with(
+        &h,
+        &agent,
+        RequestBody::Send {
+            proposal_id: proposal.id,
+            acknowledge_stale: true,
+            recipients_digest: "x".into(),
+        },
+    )
+    .await;
+    assert_eq!(code(&sent), Some(ErrorCode::Denied));
+    assert_eq!(h.google.count("/gmail/v1/users/me/messages/send"), 0);
 }
 
 fn draft_calls(h: &Harness, method: &str) -> usize {

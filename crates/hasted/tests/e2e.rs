@@ -88,6 +88,25 @@ impl Harness {
         }
     }
 
+    /// A draft proposal that waits for approval (an agent's own drafts are approved at once now).
+    fn pending_draft(&self, principal: &str, thread: Option<&str>, key: &str) -> String {
+        let new = haste_store::NewProposal {
+            principal_id: principal.into(),
+            idempotency_key: key.into(),
+            payload: Payload::Draft {
+                attachments: Vec::new(),
+                to: Some("ana@x.org".into()),
+                body: "hi".into(),
+            },
+            thread_id: thread.map(str::to_owned),
+            now: haste_core::time::now_secs(),
+            ttl_secs: 3600,
+            project: None,
+            origin_machine: None,
+        };
+        self.daemon.state.store.create_proposal(&new).unwrap().0.id
+    }
+
     fn seed_thread(&self) -> String {
         self.daemon
             .state
@@ -203,7 +222,8 @@ async fn read_draft_and_note_append_end_to_end() {
         Response::Proposal { proposal } => proposal,
         other => panic!("{other:?}"),
     };
-    assert_eq!(proposal.state, ProposalState::Pending);
+    // an agent's draft is a draft at once; only the human sends or deletes it
+    assert_eq!(proposal.state, ProposalState::Approved);
     // Retried creation returns the same proposal.
     let again = h.call(&agent, draft(&thread, "k1")).await;
     assert!(matches!(&again, Response::Proposal { proposal: p } if p.id == proposal.id));
@@ -267,10 +287,7 @@ async fn agent_cannot_approve_reject_or_register() {
     let h = boot().await;
     let thread = h.seed_thread();
     let agent = h.register("agent-a", &AGENT_ACTIONS).await;
-    let id = match h.call(&agent, draft(&thread, "k")).await {
-        Response::Proposal { proposal } => proposal.id,
-        other => panic!("{other:?}"),
-    };
+    let id = h.pending_draft("agent-a", Some(&thread), "k");
     for body in [
         RequestBody::Approve {
             proposal_id: id.clone(),
@@ -435,10 +452,7 @@ async fn approve_then_send_and_result_delivery() {
     }));
     let thread = h.seed_thread();
     let agent = h.register("agent-a", &AGENT_ACTIONS).await;
-    let id = match h.call(&agent, draft(&thread, "k")).await {
-        Response::Proposal { proposal } => proposal.id,
-        other => panic!("{other:?}"),
-    };
+    let id = h.pending_draft("agent-a", Some(&thread), "k");
     let digest = haste_core::send::recipients_digest(&["ana@x.org".to_owned()]);
     let send = |digest: String| RequestBody::Send {
         proposal_id: id.clone(),
@@ -515,10 +529,7 @@ async fn stale_proposal_needs_acknowledgement() {
     let h = boot().await;
     let thread = h.seed_thread();
     let agent = h.register("agent-a", &AGENT_ACTIONS).await;
-    let id = match h.call(&agent, draft(&thread, "k")).await {
-        Response::Proposal { proposal } => proposal.id,
-        other => panic!("{other:?}"),
-    };
+    let id = h.pending_draft("agent-a", Some(&thread), "k");
     h.daemon
         .state
         .store
@@ -678,7 +689,7 @@ async fn expiry_pass_expires_overdue_proposals() {
     let r = call_request(
         &daemon.socket_path,
         &Request::new(
-            &agent,
+            &human, // the human's draft waits for its own approval; an agent's is approved at once
             RequestBody::Propose {
                 payload: Payload::Draft {
                     attachments: Vec::new(),

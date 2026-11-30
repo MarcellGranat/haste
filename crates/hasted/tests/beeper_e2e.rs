@@ -253,6 +253,9 @@ async fn approved_draft(h: &Harness, agent: &str, thread: &str, key: &str) -> St
     let Response::Proposal { proposal } = proposed else {
         panic!("{proposed:?}")
     };
+    if proposal.state == ProposalState::Approved {
+        return proposal.id; // an agent's draft is approved at once
+    }
     let approved = human(
         h,
         RequestBody::Approve {

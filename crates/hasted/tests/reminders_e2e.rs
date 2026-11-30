@@ -380,13 +380,20 @@ async fn create_from_a_thread_then_complete_both_need_approval_and_execute() {
     let token = agent(&rig).await;
 
     // unknown project is refused at proposal time
-    let bad = propose(&rig, &token, create_payload("x", Some("nope")), None, "k0").await;
+    let bad = propose(
+        &rig,
+        &rig.human,
+        create_payload("x", Some("nope")),
+        None,
+        "k0",
+    )
+    .await;
     assert_eq!(code(&bad), Some(ErrorCode::Validation));
 
     let p = proposal_of(
         propose(
             &rig,
-            &token,
+            &rig.human,
             create_payload("Call Ana", Some("haste")),
             Some(thread.clone()),
             "k1",
@@ -469,7 +476,7 @@ async fn create_from_a_thread_then_complete_both_need_approval_and_execute() {
     let c = proposal_of(
         propose(
             &rig,
-            &token,
+            &rig.human,
             Payload::ReminderComplete {
                 reminder_id: target.id.clone(),
                 project: None,
@@ -512,8 +519,8 @@ async fn create_from_a_thread_then_complete_both_need_approval_and_execute() {
 async fn an_unknown_outcome_stays_executing_and_a_lost_permission_returns_to_approved() {
     let rig = boot().await;
     release_and_sync(&rig).await;
-    let token = agent(&rig).await;
-    let p = proposal_of(propose(&rig, &token, create_payload("t", None), None, "k1").await);
+    let _token = agent(&rig).await;
+    let p = proposal_of(propose(&rig, &rig.human, create_payload("t", None), None, "k1").await);
     human(
         &rig,
         RequestBody::Approve {
@@ -590,8 +597,8 @@ async fn an_unknown_outcome_stays_executing_and_a_lost_permission_returns_to_app
 async fn a_restart_leaves_an_executing_proposal_untouched_and_reports_it() {
     let rig = boot().await;
     release_and_sync(&rig).await;
-    let token = agent(&rig).await;
-    let p = proposal_of(propose(&rig, &token, create_payload("t", None), None, "k1").await);
+    let _token = agent(&rig).await;
+    let p = proposal_of(propose(&rig, &rig.human, create_payload("t", None), None, "k1").await);
     human(
         &rig,
         RequestBody::Approve {

@@ -1034,30 +1034,6 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             };
         }
         Effect::Refresh => {}
-        Effect::Approve {
-            ids,
-            acknowledge_stale,
-        } => {
-            let mut failures = Vec::new();
-            let total = ids.len();
-            for id in ids {
-                if let Err(e) = describe(client.call(RequestBody::Approve {
-                    proposal_id: id.clone(),
-                    acknowledge_stale,
-                })) {
-                    failures.push(format!("{id}: {e}"));
-                }
-            }
-            app.status = if failures.is_empty() {
-                format!("approved {total}")
-            } else {
-                format!(
-                    "approved {}, failed: {}",
-                    total - failures.len(),
-                    failures.join("; ")
-                )
-            };
-        }
         Effect::Reject { id } => {
             app.status = match describe(client.call(RequestBody::Reject {
                 proposal_id: id,

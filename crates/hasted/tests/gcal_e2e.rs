@@ -524,7 +524,7 @@ async fn invalid_calendar_proposals_are_refused_at_creation_and_pending_ones_wri
     let event_id = rig.daemon.state.store.list_events(0).unwrap()[0].id.clone();
 
     // unknown project, attendee change, cancel, empty change, impossible time, unknown event
-    let unknown = propose(&rig, &token, create_payload(Some("nope")), "k0").await;
+    let unknown = propose(&rig, &rig.human, create_payload(Some("nope")), "k0").await;
     assert_eq!(code(&unknown), Some(ErrorCode::Validation));
     let update = |changes: EventChanges, id: &str| Payload::CalendarUpdate {
         event_id: id.into(),
@@ -552,12 +552,18 @@ async fn invalid_calendar_proposals_are_refused_at_creation_and_pending_ones_wri
     .into_iter()
     .enumerate()
     {
-        let r = propose(&rig, &token, update(changes, &event_id), &format!("v{n}")).await;
+        let r = propose(
+            &rig,
+            &rig.human,
+            update(changes, &event_id),
+            &format!("v{n}"),
+        )
+        .await;
         assert_eq!(code(&r), Some(ErrorCode::Validation), "case {n}");
     }
     let missing = propose(
         &rig,
-        &token,
+        &rig.human,
         update(
             EventChanges {
                 title: Some("x".into()),
@@ -578,7 +584,7 @@ async fn invalid_calendar_proposals_are_refused_at_creation_and_pending_ones_wri
         .is_empty());
 
     // a valid proposal is pending and, pending or rejected, nothing is written
-    let p = proposal_of(propose(&rig, &token, create_payload(Some("haste")), "k1").await);
+    let p = proposal_of(propose(&rig, &rig.human, create_payload(Some("haste")), "k1").await);
     assert_eq!(p.state, ProposalState::Pending);
     assert!(writes(&rig).is_empty());
     human(
@@ -610,11 +616,23 @@ async fn invalid_calendar_proposals_are_refused_at_creation_and_pending_ones_wri
 }
 
 #[tokio::test]
-async fn an_approved_create_writes_once_without_notifying_attendees_and_audits_ids_only() {
+async fn an_agents_event_is_created_at_once_with_nothing_to_approve() {
     let rig = boot().await;
     release_and_sync(&rig).await;
     let token = agent(&rig).await;
     let p = proposal_of(propose(&rig, &token, create_payload(Some("haste")), "k1").await);
+    assert_eq!(p.state, ProposalState::Sent);
+    assert_eq!(p.result.as_deref(), Some("event:primary/new1"));
+    assert_eq!(writes(&rig).len(), 1);
+    rig.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_approved_create_writes_once_without_notifying_attendees_and_audits_ids_only() {
+    let rig = boot().await;
+    release_and_sync(&rig).await;
+    let _token = agent(&rig).await;
+    let p = proposal_of(propose(&rig, &rig.human, create_payload(Some("haste")), "k1").await);
     let done = proposal_of(approve_and_execute(&rig, &p.id, false).await);
     assert_eq!(done.state, ProposalState::Sent);
     assert_eq!(done.result.as_deref(), Some("event:primary/new1"));
@@ -656,12 +674,12 @@ async fn an_approved_create_writes_once_without_notifying_attendees_and_audits_i
 async fn a_stale_update_needs_acknowledgement_and_patches_only_the_allowed_field() {
     let rig = boot().await;
     release_and_sync(&rig).await;
-    let token = agent(&rig).await;
+    let _token = agent(&rig).await;
     let event_id = rig.daemon.state.store.list_events(0).unwrap()[0].id.clone();
     let p = proposal_of(
         propose(
             &rig,
-            &token,
+            &rig.human,
             Payload::CalendarUpdate {
                 event_id: event_id.clone(),
                 changes: EventChanges {
@@ -717,8 +735,8 @@ async fn a_stale_update_needs_acknowledgement_and_patches_only_the_allowed_field
 async fn an_unknown_outcome_stays_executing_a_rejection_returns_to_approved_and_engaging_refuses() {
     let rig = boot().await;
     release_and_sync(&rig).await;
-    let token = agent(&rig).await;
-    let p = proposal_of(propose(&rig, &token, create_payload(None), "k1").await);
+    let _token = agent(&rig).await;
+    let p = proposal_of(propose(&rig, &rig.human, create_payload(None), "k1").await);
     human(
         &rig,
         RequestBody::Approve {

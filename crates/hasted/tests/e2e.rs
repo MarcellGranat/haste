@@ -451,7 +451,7 @@ async fn approve_then_send_and_result_delivery() {
         calls: calls.clone(),
     }));
     let thread = h.seed_thread();
-    let agent = h.register("agent-a", &AGENT_ACTIONS).await;
+    let _agent = h.register("agent-a", &AGENT_ACTIONS).await;
     let id = h.pending_draft("agent-a", Some(&thread), "k");
     let digest = haste_core::send::recipients_digest(&["ana@x.org".to_owned()]);
     let send = |digest: String| RequestBody::Send {
@@ -528,7 +528,7 @@ async fn approve_then_send_and_result_delivery() {
 async fn stale_proposal_needs_acknowledgement() {
     let h = boot().await;
     let thread = h.seed_thread();
-    let agent = h.register("agent-a", &AGENT_ACTIONS).await;
+    let _agent = h.register("agent-a", &AGENT_ACTIONS).await;
     let id = h.pending_draft("agent-a", Some(&thread), "k");
     h.daemon
         .state

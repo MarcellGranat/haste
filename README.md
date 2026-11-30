@@ -19,8 +19,8 @@ nothing, why it is built the way it is, and where it stops.
 - **A reply box that works like a prompt** (`Enter` sends after a `y`), a short undo window after
   every send, send-later, and an Outbox for drafts and scheduled sends.
 - **Agents on a leash.** Agents (Claude Code or anything that runs a shell command) read threads
-  and *propose* drafts, reminders, events and notes with the `haste` CLI. You approve; they never
-  send. Their results go back to them through [herdr](https://herdr.dev).
+  and create drafts, reminders and events with the `haste` CLI. Nothing waits for approval: a draft
+  goes to your Outbox (and to Gmail) at once and you send or delete it; they never send. Their results go back to them through [herdr](https://herdr.dev).
 - **Herdr integration**: an overdue-task / new-mail / connection-problem line in the herdr status
   bar, and a key that opens the TUI in a popup that keeps running when you close it.
 
@@ -222,8 +222,9 @@ with `HASTE_NOTES_ROOT`). Bootstrap and rollback leave the store and audit files
 
 ## Gmail
 
-The connector can **read** mail and, after you approve a draft proposal, **create a plain-text
-Gmail draft**. After that, **you** can send it from haste (below). Agents cannot send, and the
+The connector can **read** mail and **create a plain-text Gmail draft** for every draft made here.
+Gmail drafts and haste drafts are kept the same both ways (an edit updates the Gmail draft, a draft
+written in Gmail on a known thread appears in the Outbox, and Gmail wins when both changed). After that, **you** can send it from haste (below). Agents cannot send, and the
 connector cannot archive, label or delete. It only asks Google for the `gmail.readonly` and
 `gmail.compose` scopes.
 
@@ -1077,13 +1078,12 @@ Tasks 11.x of the change walk through it: one throwaway chat, one account, one s
 | Action | Agent outcome |
 |---|---|
 | read | auto |
-| draft, archive, snooze, reminder.create | pending: a proposal is created, nothing happens until a human approves |
+| draft, archive, snooze, reminder.create, calendar.create | applied at once, if the token allows the action (a draft lands in the Outbox and at the provider; nothing is sent) |
 | note.append | auto inside `people/**` and `tasks/**` only; daemon-performed, append-only, attributed |
 | send, send preview, approve, reject, manage | denied: human only; sending exists only in the TUI (the CLI has no `send` verb); a Beeper send is one chat, 10/hour per account and 20/day across networks |
 
-Proposals return a pending id immediately. They expire after **7 days**, are superseded by a
-newer proposal for the same thread and action, and carry a stale flag when the thread changed.
-Approve and send are separate human actions. The agent hears the outcome through
+An agent's request takes effect at once and returns its result. A newer draft for the same thread
+supersedes the one before it. Sending is a separate human action. The agent hears the outcome through
 `herdr agent prompt` (three attempts, backoff) and can always run `haste proposal status <id>`.
 
 ## Threat model

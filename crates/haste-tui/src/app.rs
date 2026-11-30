@@ -300,10 +300,6 @@ pub const NO_PROJECT: &str = "no project";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Quit,
-    Approve {
-        ids: Vec<String>,
-        acknowledge_stale: bool,
-    },
     Reject {
         id: String,
     },
@@ -526,8 +522,6 @@ pub enum Mode {
     /// Typing a filter after `/`.
     Filter,
     Detail(String),
-    ConfirmBatch(Vec<String>),
-    ConfirmStaleApprove(String),
     ConfirmRelease(String),
     /// `d` on the Muted screen: delete this one mail here, after a yes.
     ConfirmDeleteMuted {
@@ -1643,13 +1637,6 @@ impl App {
                 }
                 None
             }
-            Mode::ConfirmBatch(ids) => self.confirm(
-                key,
-                Effect::Approve {
-                    ids,
-                    acknowledge_stale: false,
-                },
-            ),
             Mode::ConfirmRelease(source) => self.confirm(key, Effect::ReleaseConnector { source }),
             Mode::ConfirmDeleteThread { thread_id, .. } => {
                 self.confirm(key, Effect::DeleteThread { thread_id })
@@ -1657,13 +1644,6 @@ impl App {
             Mode::ConfirmDeleteMuted { thread_id, .. } => {
                 self.confirm(key, Effect::DeleteMuted { thread_id })
             }
-            Mode::ConfirmStaleApprove(id) => self.confirm(
-                key,
-                Effect::Approve {
-                    ids: vec![id],
-                    acknowledge_stale: true,
-                },
-            ),
             Mode::ConfirmDiscardCompose => self.key_discard_compose(key),
             Mode::ConfirmReply => self.key_confirm_reply(key),
             Mode::ConfirmDiscardDraft(id) => self.confirm(key, Effect::Reject { id }),
@@ -3845,7 +3825,6 @@ impl App {
     #[must_use]
     pub fn confirm_prompt(&self) -> Option<String> {
         match &self.mode {
-            Mode::ConfirmBatch(ids) => Some(format!("Approve {} proposal(s)? [y/N]", ids.len())),
             Mode::ReplyChoice { .. } => {
                 Some("Several people on this thread: r reply to sender · a reply to all · Esc".into())
             }
@@ -3858,9 +3837,6 @@ impl App {
             Mode::ConfirmDeleteThread { subject, .. } => Some(format!(
                 "Delete \"{subject}\" here? The mailbox is not touched; a resync may bring it back. [y/N]"
             )),
-            Mode::ConfirmStaleApprove(id) => {
-                Some(format!("Thread changed. Approve {id} anyway? [y/N]"))
-            }
             Mode::ConfirmDiscardDraft(_) => Some("Discard this draft? [y/N]".into()),
             Mode::ConfirmDeleteEvent { title, .. } => Some(format!(
                 "Delete the event \"{title}\"? It lives only here and cannot come back. [y/N]"

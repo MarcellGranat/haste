@@ -2803,30 +2803,48 @@ fn create_provider_draft(
     }
 }
 
-/// An agent's new draft becomes an approved draft right away, with its provider draft. If that
-/// is refused, it stays pending for the human.
-fn auto_approve_draft(
+/// An agent's new proposal takes effect right away, as if the human had approved it: a draft
+/// becomes an approved draft with its provider draft (the human sends or deletes it), a task or
+/// an event is written, a thread is archived or snoozed. What an agent may ask for is decided by
+/// its token alone, and sending stays human-only. If the effect fails the proposal stays as the
+/// store left it, and a notice says so.
+fn apply_agent_proposal(
     state: &State,
     agent: &Principal,
     proposal: haste_core::Proposal,
     now: i64,
 ) -> haste_core::Proposal {
-    let Ok(out) = state.store.approve_proposal(&proposal.id, false, now) else {
+    if proposal.payload.is_note() {
+        return proposal;
+    }
+    let id = proposal.id.clone();
+    if matches!(proposal.payload, Payload::Archive) {
+        if let Some(thread_id) = &proposal.source_thread_id {
+            if archive_upstream(state, agent, thread_id).is_err() {
+                return proposal;
+            }
+        }
+    }
+    let Ok(out) = state.store.approve_proposal(&id, false, now) else {
         return proposal;
     };
-    state.audit(
-        &agent.id,
-        "proposal.approve",
-        "auto",
-        Some(&proposal.id),
-        None,
-    );
-    let approved = create_provider_draft(state, agent, &out.proposal, now);
+    state.audit(&agent.id, "proposal.approve", "auto", Some(&id), None);
+    let applied = match &out.proposal.payload {
+        Payload::Draft { .. } => create_provider_draft(state, agent, &out.proposal, now),
+        Payload::ReminderCreate { .. }
+        | Payload::ReminderComplete { .. }
+        | Payload::CalendarCreate { .. }
+        | Payload::CalendarUpdate { .. } => match execute_reminder(state, agent, &id, false, now) {
+            Response::Proposal { proposal } => proposal,
+            _ => state.store.get_proposal(&id).unwrap_or(out.proposal),
+        },
+        _ => out.proposal,
+    };
     state.publish(Event::ProposalChanged {
-        proposal_id: approved.id.clone(),
-        state: approved.state,
+        proposal_id: applied.id.clone(),
+        state: applied.state,
     });
-    approved
+    applied
 }
 
 /// A draft proposal that had a provider draft was withdrawn: remove that draft too (best effort,
@@ -2933,13 +2951,9 @@ fn propose(
                     state: old.state,
                 });
             }
-            // an agent's draft is a draft at once (Outbox, and at the provider): only the human
-            // can send it or delete it
-            let proposal = if created
-                && principal.kind != PrincipalKind::Human
-                && matches!(proposal.payload, Payload::Draft { .. })
-            {
-                auto_approve_draft(state, principal, proposal, now)
+            // nothing waits for approval: an agent's request takes effect at once
+            let proposal = if created && principal.kind != PrincipalKind::Human {
+                apply_agent_proposal(state, principal, proposal, now)
             } else {
                 proposal
             };

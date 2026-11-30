@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use haste_core::connector::{
     ArchiveTarget, AttachmentRequest, Batch, BoxFuture, Capabilities, Connector, ConnectorError,
-    Cursor, DraftReceipt, DraftToSend, SendReceipt,
+    Cursor, DraftReceipt, DraftToSend, RemoteDraft, SendReceipt,
 };
 use haste_core::model::Source;
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,9 @@ pub struct GmailConnector {
     /// The label probe has run once since the start (or is not wanted: see [`Self::with_probe`]).
     probed: std::sync::atomic::AtomicBool,
 }
+
+/// Most drafts read per cycle.
+const MAX_REMOTE_DRAFTS: usize = 50;
 
 impl GmailConnector {
     /// Production endpoints.
@@ -669,6 +672,36 @@ impl Connector for GmailConnector {
         draft: &'a DraftToSend,
     ) -> BoxFuture<'a, Result<DraftReceipt, ConnectorError>> {
         Box::pin(self.draft(draft, Some(draft_id)))
+    }
+
+    fn list_drafts(&self) -> BoxFuture<'_, Result<Vec<RemoteDraft>, ConnectorError>> {
+        Box::pin(async move {
+            let mut out = Vec::new();
+            for id in self.client.list_drafts(MAX_REMOTE_DRAFTS).await? {
+                let Some(draft) = self.client.get_draft(&id).await? else {
+                    continue;
+                };
+                let Some(payload) = &draft.message.payload else {
+                    continue;
+                };
+                let (to, body, editable) = crate::mapper::draft_content(payload);
+                let changed_at = draft
+                    .message
+                    .internal_date
+                    .as_deref()
+                    .and_then(|ms| ms.parse::<i64>().ok())
+                    .map_or(0, |ms| ms / 1000);
+                out.push(RemoteDraft {
+                    draft_id: draft.id,
+                    thread_external_id: Some(draft.message.thread_id).filter(|t| !t.is_empty()),
+                    to,
+                    body,
+                    editable,
+                    changed_at,
+                });
+            }
+            Ok(out)
+        })
     }
 
     fn delete_draft<'a>(&'a self, draft_id: &'a str) -> BoxFuture<'a, Result<(), ConnectorError>> {

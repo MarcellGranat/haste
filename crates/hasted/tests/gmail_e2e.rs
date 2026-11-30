@@ -572,6 +572,85 @@ async fn an_edited_draft_updates_the_gmail_draft_and_withdrawing_it_deletes_it()
     assert!(audit(&h).contains(r#""action":"draft.delete","outcome":"deleted""#));
 }
 
+fn remote(
+    id: &str,
+    thread: &str,
+    body: &str,
+    changed_at: i64,
+) -> haste_core::connector::RemoteDraft {
+    haste_core::connector::RemoteDraft {
+        draft_id: id.into(),
+        thread_external_id: Some(thread.into()),
+        to: None,
+        body: body.into(),
+        editable: true,
+        changed_at,
+    }
+}
+
+#[tokio::test]
+async fn drafts_written_in_gmail_appear_here_and_gmail_wins_when_both_changed() {
+    use haste_core::proposal::ProposalState;
+    use std::collections::HashMap;
+    let h = boot().await;
+    let store = &h.daemon.state.store;
+    let thread = synced_thread(&h).await;
+    let first = approved_draft(&h, &thread, "g1").await;
+    let t0 = haste_core::time::now_secs();
+    let mut misses = HashMap::new();
+    let run =
+        |drafts: &[haste_core::connector::RemoteDraft], now: i64, m: &mut HashMap<String, u8>| {
+            haste_daemon_reconcile(store, drafts, now, m)
+        };
+
+    // a draft that changed a moment ago may be the one haste just wrote: left alone
+    let recent = [remote("draft-1", "t100", "edited in gmail", t0 + 1)];
+    assert!(run(&recent, t0 + 5, &mut misses).is_empty());
+
+    // edited in Gmail later: Gmail's text replaces the proposal's, the old one stays superseded
+    let edited = [remote("draft-1", "t100", "edited in gmail", t0 + 500)];
+    let changed = run(&edited, t0 + 1000, &mut misses);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].state, ProposalState::Approved);
+    assert_eq!(changed[0].result.as_deref(), Some("draft:draft-1"));
+    assert_eq!(
+        store.get_proposal(&first.id).unwrap().state,
+        ProposalState::Superseded
+    );
+    assert!(
+        run(&edited, t0 + 1100, &mut misses).is_empty(),
+        "the same text is not imported again"
+    );
+
+    // gone from Gmail: withdrawn only the second time it is missing
+    assert!(run(&[], t0 + 2000, &mut misses).is_empty());
+    let gone = run(&[], t0 + 2100, &mut misses);
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].state, ProposalState::Rejected);
+
+    // a draft written in Gmail on a thread haste has comes in as the human's approved draft
+    let new = [remote("draft-9", "t100", "hello from gmail", t0 + 100)];
+    let imported = run(&new, t0 + 3000, &mut misses);
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].principal_id, "human");
+    assert_eq!(imported[0].state, ProposalState::Approved);
+    assert_eq!(imported[0].result.as_deref(), Some("draft:draft-9"));
+    assert!(run(&new, t0 + 3100, &mut misses).is_empty());
+    // one that is not editable (HTML, attachments) is never taken over
+    let mut html = remote("draft-7", "t100", "x", t0 + 100);
+    html.editable = false;
+    assert!(run(&[html], t0 + 3200, &mut misses).is_empty());
+}
+
+fn haste_daemon_reconcile(
+    store: &haste_store::Store,
+    drafts: &[haste_core::connector::RemoteDraft],
+    now: i64,
+    misses: &mut std::collections::HashMap<String, u8>,
+) -> Vec<haste_core::Proposal> {
+    hasted::drafts::reconcile(store, &Source::Gmail, drafts, now, misses)
+}
+
 #[tokio::test]
 async fn only_the_human_can_attach_files_and_they_go_out_in_a_multipart_message() {
     use base64::Engine;

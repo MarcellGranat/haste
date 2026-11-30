@@ -95,6 +95,21 @@ fn plain_text(part: &ApiPart) -> Option<String> {
     })
 }
 
+/// What a draft says: the `To` address, the plain-text body, and whether haste may take it over
+/// (a `text/plain` part and no attachment).
+#[must_use]
+pub fn draft_content(part: &ApiPart) -> (Option<String>, String, bool) {
+    let to = header(part, "To").and_then(|h| addresses(h).into_iter().next());
+    let plain = part_text(part, "text/plain");
+    let editable = plain.is_some() && !has_attachment(part);
+    let body = plain.or_else(|| plain_text(part)).unwrap_or_default();
+    (to, body, editable)
+}
+
+fn has_attachment(part: &ApiPart) -> bool {
+    !part.filename.is_empty() || part.parts.iter().any(has_attachment)
+}
+
 /// One stored line per attachment part (see [`haste_core::attachment`]), carrying Gmail's
 /// attachment id so the human can fetch the file later. Only metadata is read now.
 fn attachment_lines(part: &ApiPart, out: &mut Vec<String>) {

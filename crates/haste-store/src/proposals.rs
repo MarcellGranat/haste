@@ -697,6 +697,21 @@ impl Store {
         })
     }
 
+    /// Every draft proposal that has a provider draft (its `result` is `draft:<id>`), whatever
+    /// its state, so a provider draft can be matched to the proposal that made it.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn draft_links(&self) -> StoreResult<Vec<Proposal>> {
+        self.read(move |conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM proposals WHERE action = 'draft' AND result LIKE 'draft:%'"
+            ))?;
+            let rows = stmt.query_map([], proposal_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Expire every `pending` proposal whose TTL has elapsed.
     ///
     /// # Errors

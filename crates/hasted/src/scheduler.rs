@@ -385,5 +385,6 @@ pub async fn sync_loop(
             }
         }
         let _ = sync_once(&state, &connector).await;
+        crate::drafts::sync_drafts(&state, &connector).await;
     }
 }

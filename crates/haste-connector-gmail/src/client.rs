@@ -55,6 +55,25 @@ pub struct DraftCreated {
     pub id: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct DraftRef {
+    pub id: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftList {
+    #[serde(default)]
+    pub drafts: Vec<DraftRef>,
+    pub next_page_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApiDraft {
+    pub id: String,
+    pub message: ApiMessage,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ApiHeader {
     pub name: String,
@@ -491,6 +510,45 @@ impl GmailClient {
             200..=299 | 404 => Ok(()),
             s => Err(ConnectorError::Other(format!("http {s}"))),
         }
+    }
+
+    /// The ids of the drafts (`users.drafts.list`), at most `max`.
+    ///
+    /// # Errors
+    /// Classified [`ConnectorError`].
+    pub async fn list_drafts(&self, max: usize) -> Result<Vec<String>, ConnectorError> {
+        let mut ids = Vec::new();
+        let mut page: Option<String> = None;
+        while ids.len() < max {
+            let mut query = vec![("maxResults", "100".to_owned())];
+            if let Some(p) = &page {
+                query.push(("pageToken", p.clone()));
+            }
+            let Some(list): Option<DraftList> =
+                self.get("/gmail/v1/users/me/drafts", &query).await?
+            else {
+                break;
+            };
+            ids.extend(list.drafts.into_iter().map(|d| d.id));
+            match list.next_page_token {
+                Some(token) => page = Some(token),
+                None => break,
+            }
+        }
+        ids.truncate(max);
+        Ok(ids)
+    }
+
+    /// One draft with its message (`users.drafts.get`); `None` when it no longer exists.
+    ///
+    /// # Errors
+    /// Classified [`ConnectorError`].
+    pub async fn get_draft(&self, id: &str) -> Result<Option<ApiDraft>, ConnectorError> {
+        self.get(
+            &format!("/gmail/v1/users/me/drafts/{id}"),
+            &[("format", "full".to_owned())],
+        )
+        .await
     }
 
     /// Replace the content of a draft (`users.drafts.update`) from a base64url MIME message.

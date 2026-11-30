@@ -177,6 +177,20 @@ pub struct DraftReceipt {
     pub draft_id: String,
 }
 
+/// A draft as it stands at the provider (read-only view).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDraft {
+    pub draft_id: String,
+    /// The provider's thread id (a thread's `external_id`), when the draft belongs to one.
+    pub thread_external_id: Option<String>,
+    pub to: Option<String>,
+    pub body: String,
+    /// Plain text with no attachments: the only drafts haste can take over and write back.
+    pub editable: bool,
+    /// When the draft last changed at the provider (unix seconds).
+    pub changed_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectorError {
     /// The provider asked us to prove we are human. Never retried.
@@ -332,6 +346,12 @@ pub trait Connector: Send + Sync {
     /// gone counts as removed. Default: unsupported.
     fn delete_draft<'a>(&'a self, _draft_id: &'a str) -> BoxFuture<'a, Result<(), ConnectorError>> {
         Box::pin(async { Err(ConnectorError::Unsupported("draft delete".into())) })
+    }
+
+    /// The drafts that exist at the provider (read-only), so the ones written there appear in
+    /// haste. Default: unsupported.
+    fn list_drafts(&self) -> BoxFuture<'_, Result<Vec<RemoteDraft>, ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::Unsupported("draft list".into())) })
     }
 
     /// Create a reminder. Default: unsupported. Only called after a human approved the proposal.
@@ -667,6 +687,25 @@ impl Guarded<'_> {
             }
             Err(e) => {
                 self.hooks.audit("draft.update", &source, "error");
+                Err(CallError::Connector(e))
+            }
+        }
+    }
+
+    /// The drafts at the provider. Read-only; only failures are audited (it runs every cycle).
+    ///
+    /// # Errors
+    /// See [`CallError`].
+    pub async fn list_drafts(&self) -> Result<Vec<RemoteDraft>, CallError> {
+        self.precheck(self.connector.capabilities().draft, "draft.list")?;
+        let source = self.connector.source();
+        match self.connector.list_drafts().await {
+            Ok(drafts) => Ok(drafts),
+            Err(e @ (ConnectorError::Challenge(_) | ConnectorError::Checkpoint(_))) => {
+                Err(self.trip("draft.list", e))
+            }
+            Err(e) => {
+                self.hooks.audit("draft.list", &source, "error");
                 Err(CallError::Connector(e))
             }
         }

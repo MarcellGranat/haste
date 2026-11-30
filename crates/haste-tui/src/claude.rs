@@ -38,6 +38,13 @@ const ALLOWED_TOOLS: [&str; 6] = [
 pub const AGENT_ID: &str = "claude";
 /// Where the agent-facing `haste` build is installed (no send, approve or manage verbs).
 pub const AGENT_BIN: &str = ".haste-agent/bin";
+/// Claude Code's switches for telemetry, error reports and surveys, all turned off in the panel.
+/// Whether the account's conversations may be used for training is an account setting at claude.ai.
+const PRIVACY_ENV: [&str; 3] = [
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+];
 /// The file Claude Code reads on start, written once into the work folder.
 const INIT_FILE: &str = "CLAUDE.md";
 const INIT_TEXT: &str = "\
@@ -157,10 +164,17 @@ pub fn agent_env() -> Vec<(String, String)> {
         &std::env::var_os("PATH").unwrap_or_default(),
     ));
     let path = std::env::join_paths(paths).unwrap_or_default();
-    vec![
+    let mut env = vec![
         ("HASTE_AGENT".to_string(), AGENT_ID.to_string()),
         ("PATH".to_string(), path.to_string_lossy().into_owned()),
-    ]
+    ];
+    // no telemetry, error reports or surveys from the panel's sessions
+    env.extend(
+        PRIVACY_ENV
+            .iter()
+            .map(|k| ((*k).to_string(), "1".to_string())),
+    );
+    env
 }
 
 /// Makes sure the work folder exists and holds the init file Claude Code starts from.
@@ -389,6 +403,7 @@ mod tests {
         assert!(env.contains(&("HASTE_AGENT".to_string(), "claude".to_string())));
         let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
         assert!(path.contains(".haste-agent/bin"));
+        assert!(env.contains(&("DISABLE_TELEMETRY".to_string(), "1".to_string())));
         assert!(token_path(Path::new("/h")).ends_with("tokens/claude"));
     }
 

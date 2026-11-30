@@ -103,7 +103,7 @@ pub enum View {
     Muted,
     /// The last screen: what the daemon has been doing (its log), for debugging.
     Logs,
-    /// Claude Code in a pseudo-terminal (`4`); its keys go to it, Ctrl-] leaves.
+    /// Claude Code in a pseudo-terminal (`0`); its keys go to it, Ctrl-] leaves.
     Claude,
 }
 
@@ -116,18 +116,18 @@ impl View {
         Self::TABS.contains(&self)
     }
 
-    /// The screen a number key opens (`1` Today … `8` Later; `4` is Claude).
+    /// The screen a number key opens (`1` Today … `7` Logs; `0` is Claude, at the end).
     #[must_use]
     pub fn for_digit(c: char) -> Option<Self> {
         Some(match c {
             '1' => Self::Today,
             '2' => Self::Channels,
             '3' => Self::Calendar,
-            '4' => Self::Claude,
+            '4' => Self::Later,
             '5' => Self::Approvals,
             '6' => Self::Muted,
             '7' => Self::Logs,
-            '8' => Self::Later,
+            '0' => Self::Claude,
             _ => return None,
         })
     }
@@ -398,7 +398,7 @@ pub enum Effect {
         attachments: Vec<std::path::PathBuf>,
         then: AfterSave,
     },
-    /// `c` then `a`: type this thread into Claude Code's input (screen 4).
+    /// `c` then `a`: type this thread into Claude Code's input (screen 0).
     AskAgent {
         thread_id: String,
     },
@@ -1926,7 +1926,7 @@ impl App {
                     None => View::Today,
                 };
             }
-            Key::Char(c @ '1'..='8') => {
+            Key::Char(c @ ('0'..='7')) => {
                 if let Some(view) = View::for_digit(c) {
                     self.view = view;
                 }
@@ -2692,7 +2692,7 @@ impl App {
             Key::Esc | Key::Enter | Key::Char('q' | 'h') => self.close_reader(),
             // the number keys change the screen from an open thread too; only typing a reply
             // (the compose modes) keeps them for the text
-            Key::Char(c @ '1'..='8') => {
+            Key::Char(c @ ('0'..='7')) => {
                 if let Some(view) = View::for_digit(c) {
                     self.close_reader();
                     self.view = view;
@@ -4420,7 +4420,7 @@ mod tests {
         assert!(!app.is_tomorrow(&app.todos()[0].clone()));
         assert_eq!(ids(app.later_todos()), ["later"]);
         // the Later tab's TODO pane has the task keys
-        press(&mut app, "8");
+        press(&mut app, "4");
         press(&mut app, "J");
         assert_eq!(app.later_focus, TodayFocus::Todo);
         assert!(matches!(
@@ -4616,7 +4616,7 @@ mod tests {
         assert!(app.today_threads().is_empty(), "neither is in the inbox");
         press(&mut app, "2");
         assert_eq!(app.channel_threads(0).len(), 0, "nor in the channels");
-        press(&mut app, "8");
+        press(&mut app, "4");
         assert_eq!(app.view, View::Later);
         let ids: Vec<&str> = app
             .later_threads()
@@ -6477,7 +6477,7 @@ mod tests {
         app.handle_key(Key::BackTab);
         assert_eq!(app.view, View::Channels);
         // Later has panes like Today
-        press(&mut app, "8");
+        press(&mut app, "4");
         app.handle_key(Key::BackTab);
         assert_eq!((app.view, app.later_focus), (View::Later, TodayFocus::Todo));
     }

@@ -708,6 +708,7 @@ sends it to the background in the herdr popup, `Ctrl-Q` or `Ctrl-c` quits there)
 | `5` Outbox | Drafts waiting to be sent and scheduled sends: `s` send now (asks `y`), `t` send later, `u` remove the send time, `d` discard, `m` / `b` settle a NEEDS CHECK send (`m` it is there, `b` it is not) |
 | `6` Muted | Mail from muted senders (hidden everywhere else): `b` lets a sender back, `d` deletes a mail from haste's copy |
 | `7` Logs | What the daemon and the TUI have been doing, for debugging (`w` shows warnings only) |
+| `0` Claude | Claude Code in a panel of its own, as the limited `claude` agent (reads haste first, creates drafts, tasks and events, never sends). `Ctrl-]` leaves it; it keeps running in the background |
 | `/` | Search the threads on Today, Channels, Later and Muted: it narrows as you type over the subject, the people and the start of the newest message; `Enter` also searches the text of every stored message, archived threads included; `Esc` ends it |
 
 On a thread (Today, or inside a channel), only you can use these keys:
@@ -721,7 +722,7 @@ On a thread (Today, or inside a channel), only you can use these keys:
 | `p` | toggle priority (`★`, sorted first); `P` makes the sender a priority sender |
 | `s` | snooze with a popup: In 3 hours, Tomorrow morning, Next Monday, or type `3h`, `2d`, `1w` |
 | `n` | a new message: pick the channel. Mail: type to find people you wrote to (a full address works too), `Enter` adds, an empty `Enter` goes on to the subject and the text (`Ctrl-S` keeps a draft, `Ctrl-Enter` sends after a question); several recipients are allowed for Gmail. A chat channel: pick an existing chat and it opens |
-| `c` | copy: the next key picks what. `c` sender + subject, `b` every message as markdown, `l` the last message, `a` types the thread into Claude Code (screen 4) |
+| `c` | copy: the next key picks what. `c` sender + subject, `b` every message as markdown, `l` the last message, `a` types the thread into Claude Code (screen 0) |
 | `t` | turn the thread into a TODO. One key picks when: `Enter` the suggestion (a `YYYY-MM-DD` date in the subject at 09:00, otherwise tomorrow morning), `m` tomorrow morning, `w` next week, `l` in three hours, `n` no date, `c` type a date. The reminder is created at once: only agents' actions wait for approval |
 | `x` | mute: the sender goes into `.haste_ignore` and the thread leaves Today and Channels (see below) |
 | `f` | next preset filter |

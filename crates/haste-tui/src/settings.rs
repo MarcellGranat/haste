@@ -9,7 +9,7 @@
 //!
 //! [send.delay_secs]        # optional per-source override
 //! googlechat = 3
-//! [claude]                # the Claude panel (screen 4)
+//! [claude]                # the Claude panel (screen 0)
 //! workdir = "~/haste-home" # the folder Claude Code works in; downloaded attachments are edited here
 //! model = "haiku"          # a cheap model by default
 //! permission_mode = "default"  # asks before anything outside the allowed haste commands

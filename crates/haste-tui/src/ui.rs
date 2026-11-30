@@ -846,7 +846,10 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         tab("1 Today", app.view == View::Today),
         tab("2 Channels", app.view == View::Channels),
         tab("3 Calendar", app.view == View::Calendar),
-        tab("4 Claude", app.view == View::Claude),
+        tab(
+            &format!("4 Later {}", app.later_threads().len()),
+            app.view == View::Later,
+        ),
         Span::styled(" │ ", theme::muted()),
     ];
     let pending = app.proposals.len();
@@ -864,10 +867,7 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         app.view == View::Muted,
     ));
     spans.push(tab("7 Logs", app.view == View::Logs));
-    spans.push(tab(
-        &format!("8 Later {}", app.later_threads().len()),
-        app.view == View::Later,
-    ));
+    spans.push(tab("0 Claude", app.view == View::Claude));
     frame.render_widget(Paragraph::new(Line::from(spans)).style(theme::text()), area);
 }
 
@@ -978,7 +978,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("Tab", "to threads"),
             ("j/k", "move"),
         ],
-        View::Claude => vec![("Ctrl-]", "back"), ("4", "open again")],
+        View::Claude => vec![("Ctrl-]", "back"), ("0", "open again")],
         View::Logs => vec![
             ("j/k", "scroll"),
             ("G", "follow the end"),
@@ -3263,7 +3263,7 @@ mod tests {
     #[test]
     fn every_screen_renders_with_rounded_borders_and_the_tab_bar() {
         let mut app = App::new();
-        for key in ['1', '2', '3', '8', '5', '6'] {
+        for key in ['1', '2', '3', '4', '5', '6'] {
             app.handle_key(Key::Char(key));
             let text = render(&app);
             assert!(text.contains('╭') && text.contains('╯'), "{:?}", app.view);

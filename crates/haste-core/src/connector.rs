@@ -318,6 +318,22 @@ pub trait Connector: Send + Sync {
         Box::pin(async { Err(ConnectorError::Other("drafts are not supported".into())) })
     }
 
+    /// Replace the content of a provider draft made earlier (Gmail: `users.drafts.update`), so an
+    /// edited draft stays one draft. Never sends. Default: unsupported.
+    fn update_draft<'a>(
+        &'a self,
+        _draft_id: &'a str,
+        _draft: &'a DraftToSend,
+    ) -> BoxFuture<'a, Result<DraftReceipt, ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::Unsupported("draft update".into())) })
+    }
+
+    /// Remove a provider draft (it is only a draft: nothing was sent). A draft that is already
+    /// gone counts as removed. Default: unsupported.
+    fn delete_draft<'a>(&'a self, _draft_id: &'a str) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::Unsupported("draft delete".into())) })
+    }
+
     /// Create a reminder. Default: unsupported. Only called after a human approved the proposal.
     fn create_reminder<'a>(
         &'a self,
@@ -625,6 +641,54 @@ impl Guarded<'_> {
             }
             Err(e) => {
                 self.hooks.audit("draft.create", &source, "error");
+                Err(CallError::Connector(e))
+            }
+        }
+    }
+
+    /// Replace a provider draft made earlier. Never retried.
+    ///
+    /// # Errors
+    /// See [`CallError`].
+    pub async fn update_draft(
+        &self,
+        draft_id: &str,
+        draft: &DraftToSend,
+    ) -> Result<DraftReceipt, CallError> {
+        self.precheck(self.connector.capabilities().draft, "draft.update")?;
+        let source = self.connector.source();
+        match self.connector.update_draft(draft_id, draft).await {
+            Ok(receipt) => {
+                self.hooks.audit("draft.update", &source, "ok");
+                Ok(receipt)
+            }
+            Err(e @ (ConnectorError::Challenge(_) | ConnectorError::Checkpoint(_))) => {
+                Err(self.trip("draft.update", e))
+            }
+            Err(e) => {
+                self.hooks.audit("draft.update", &source, "error");
+                Err(CallError::Connector(e))
+            }
+        }
+    }
+
+    /// Remove a provider draft. Never retried.
+    ///
+    /// # Errors
+    /// See [`CallError`].
+    pub async fn delete_draft(&self, draft_id: &str) -> Result<(), CallError> {
+        self.precheck(self.connector.capabilities().draft, "draft.delete")?;
+        let source = self.connector.source();
+        match self.connector.delete_draft(draft_id).await {
+            Ok(()) => {
+                self.hooks.audit("draft.delete", &source, "ok");
+                Ok(())
+            }
+            Err(e @ (ConnectorError::Challenge(_) | ConnectorError::Checkpoint(_))) => {
+                Err(self.trip("draft.delete", e))
+            }
+            Err(e) => {
+                self.hooks.audit("draft.delete", &source, "error");
                 Err(CallError::Connector(e))
             }
         }

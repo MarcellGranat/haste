@@ -64,6 +64,7 @@ async fn boot() -> Harness {
             }
             ("POST", "/gmail/v1/users/me/drafts") => (200, r#"{"id":"draft-1"}"#.into()),
             ("POST", "/gmail/v1/users/me/messages/send") => (200, r#"{"id":"sent-1"}"#.into()),
+            ("PUT", "/gmail/v1/users/me/drafts/draft-1") => (200, r#"{"id":"draft-1"}"#.into()),
             ("DELETE", "/gmail/v1/users/me/drafts/draft-1") => (200, "{}".into()),
             _ => (404, "{}".into()),
         }
@@ -503,6 +504,72 @@ async fn only_an_approved_draft_reaches_gmail_and_only_the_human_can_send_it() {
         assert!(!log.contains(secret), "audit leaked {secret}");
     }
     h.daemon.shutdown().await;
+}
+
+fn draft_calls(h: &Harness, method: &str) -> usize {
+    h.google
+        .requests()
+        .iter()
+        .filter(|r| r.method == method && r.path.starts_with("/gmail/v1/users/me/drafts"))
+        .count()
+}
+
+async fn approved_draft(h: &Harness, thread: &str, key: &str) -> haste_core::Proposal {
+    let r = human(
+        h,
+        RequestBody::Propose {
+            payload: Payload::Draft {
+                attachments: Vec::new(),
+                to: None,
+                body: format!("text {key}"),
+            },
+            thread_id: Some(thread.to_owned()),
+            idempotency_key: key.into(),
+            hints: None,
+        },
+    )
+    .await;
+    let Response::Proposal { proposal } = r else {
+        panic!("{r:?}")
+    };
+    let a = human(
+        h,
+        RequestBody::Approve {
+            proposal_id: proposal.id,
+            acknowledge_stale: false,
+        },
+    )
+    .await;
+    let Response::Proposal { proposal } = a else {
+        panic!("{a:?}")
+    };
+    proposal
+}
+
+#[tokio::test]
+async fn an_edited_draft_updates_the_gmail_draft_and_withdrawing_it_deletes_it() {
+    let h = boot().await;
+    let thread = synced_thread(&h).await;
+    let first = approved_draft(&h, &thread, "e1").await;
+    assert_eq!(first.result.as_deref(), Some("draft:draft-1"));
+    assert_eq!((draft_calls(&h, "POST"), draft_calls(&h, "PUT")), (1, 0));
+
+    // the edit replaces the proposal; Gmail keeps one draft, updated in place
+    let second = approved_draft(&h, &thread, "e2").await;
+    assert_eq!(second.result.as_deref(), Some("draft:draft-1"));
+    assert_eq!((draft_calls(&h, "POST"), draft_calls(&h, "PUT")), (1, 1));
+
+    // withdrawing it removes the Gmail draft too
+    human(
+        &h,
+        RequestBody::Reject {
+            proposal_id: second.id,
+            reason: None,
+        },
+    )
+    .await;
+    assert_eq!(draft_calls(&h, "DELETE"), 1);
+    assert!(audit(&h).contains(r#""action":"draft.delete","outcome":"deleted""#));
 }
 
 #[tokio::test]

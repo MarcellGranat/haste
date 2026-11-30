@@ -529,7 +529,12 @@ impl GmailConnector {
         Ok(SendReceipt { external_id: id })
     }
 
-    async fn draft(&self, draft: &DraftToSend) -> Result<DraftReceipt, ConnectorError> {
+    /// Makes the draft at Gmail, or, with `existing`, replaces the draft made earlier.
+    async fn draft(
+        &self,
+        draft: &DraftToSend,
+        existing: Option<&str>,
+    ) -> Result<DraftReceipt, ConnectorError> {
         let thread = match &draft.thread_id {
             Some(id) => self.client.get_thread_headers(id).await?,
             None => None,
@@ -575,10 +580,19 @@ impl GmailConnector {
             in_reply_to.as_deref(),
             references.as_deref(),
         );
-        let created = self
-            .client
-            .create_draft(&encode_raw(&mime), draft.thread_id.as_deref())
-            .await?;
+        let raw = encode_raw(&mime);
+        let created = match existing {
+            Some(id) => {
+                self.client
+                    .update_draft(id, &raw, draft.thread_id.as_deref())
+                    .await?
+            }
+            None => {
+                self.client
+                    .create_draft(&raw, draft.thread_id.as_deref())
+                    .await?
+            }
+        };
         Ok(DraftReceipt {
             draft_id: created.id,
         })
@@ -646,7 +660,19 @@ impl Connector for GmailConnector {
         &'a self,
         draft: &'a DraftToSend,
     ) -> BoxFuture<'a, Result<DraftReceipt, ConnectorError>> {
-        Box::pin(self.draft(draft))
+        Box::pin(self.draft(draft, None))
+    }
+
+    fn update_draft<'a>(
+        &'a self,
+        draft_id: &'a str,
+        draft: &'a DraftToSend,
+    ) -> BoxFuture<'a, Result<DraftReceipt, ConnectorError>> {
+        Box::pin(self.draft(draft, Some(draft_id)))
+    }
+
+    fn delete_draft<'a>(&'a self, draft_id: &'a str) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(self.client.delete_draft(draft_id))
     }
 }
 

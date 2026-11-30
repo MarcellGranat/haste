@@ -620,11 +620,16 @@ fn execute(state: &State, principal: &Principal, body: RequestBody, queue_notes:
             proposal_id,
             reason,
         } => {
+            // the provider draft of an approved draft goes with it (it was only ever a draft)
+            let provider_draft = state.store.get_proposal(&proposal_id).ok();
             match state
                 .store
                 .reject_proposal(&proposal_id, reason.as_deref(), now)
             {
                 Ok(p) => {
+                    if let Some(before) = &provider_draft {
+                        delete_provider_draft(state, principal, before);
+                    }
                     state.audit(
                         &principal.id,
                         "proposal.reject",
@@ -2750,7 +2755,18 @@ fn create_provider_draft(
         connector: connector.as_ref(),
         hooks: state,
     };
-    match tokio::runtime::Handle::current().block_on(guard.create_draft(&draft)) {
+    // an edit of a draft that already has a provider draft updates that one: one draft per thread
+    let replaced = state.store.replaced_draft_id(thread_id).ok().flatten();
+    let updated = replaced.and_then(|id| {
+        tokio::runtime::Handle::current()
+            .block_on(guard.update_draft(&id, &draft))
+            .ok()
+    });
+    let made = match updated {
+        Some(receipt) => Ok(receipt),
+        None => tokio::runtime::Handle::current().block_on(guard.create_draft(&draft)),
+    };
+    match made {
         Ok(receipt) => {
             state.audit(
                 &actor.id,
@@ -2785,6 +2801,47 @@ fn create_provider_draft(
             proposal.clone()
         }
     }
+}
+
+/// A draft proposal that had a provider draft was withdrawn: remove that draft too (best effort,
+/// audited; a draft already gone counts as removed).
+fn delete_provider_draft(state: &State, actor: &Principal, proposal: &haste_core::Proposal) {
+    if !matches!(proposal.payload, Payload::Draft { .. })
+        || proposal.state != haste_core::ProposalState::Approved
+    {
+        return;
+    }
+    let Some(draft_id) = proposal
+        .result
+        .as_deref()
+        .and_then(|r| r.strip_prefix("draft:"))
+    else {
+        return;
+    };
+    let Some(thread_id) = &proposal.source_thread_id else {
+        return;
+    };
+    let Ok(Some((thread, _))) = state.store.get_thread(thread_id) else {
+        return;
+    };
+    let Some(connector) = state.connector_for(&thread.source) else {
+        return;
+    };
+    let guard = Guarded {
+        connector: connector.as_ref(),
+        hooks: state,
+    };
+    let outcome = match tokio::runtime::Handle::current().block_on(guard.delete_draft(draft_id)) {
+        Ok(()) => "deleted",
+        Err(_) => "failed",
+    };
+    state.audit(
+        &actor.id,
+        "draft.delete",
+        outcome,
+        Some(&proposal.id),
+        Some(&format!("source={}", thread.source.as_name())),
+    );
 }
 
 fn propose(

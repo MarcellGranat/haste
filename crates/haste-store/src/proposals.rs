@@ -676,6 +676,27 @@ impl Store {
         })
     }
 
+    /// The provider draft id of the newest draft proposal on `thread_id` that was replaced by a
+    /// later one (an edit), so the edit can update that draft instead of making a second one.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn replaced_draft_id(&self, thread_id: &str) -> StoreResult<Option<String>> {
+        let thread_id = thread_id.to_owned();
+        self.read(move |conn| {
+            let result: Option<String> = conn
+                .query_row(
+                    "SELECT result FROM proposals WHERE action = 'draft' AND source_thread_id = ?1 \
+                     AND state = 'superseded' AND result LIKE 'draft:%' \
+                     ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                    [&thread_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(result.and_then(|r| r.strip_prefix("draft:").map(str::to_owned)))
+        })
+    }
+
     /// Expire every `pending` proposal whose TTL has elapsed.
     ///
     /// # Errors

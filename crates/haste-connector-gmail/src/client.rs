@@ -493,6 +493,30 @@ impl GmailClient {
         }
     }
 
+    /// Replace the content of a draft (`users.drafts.update`) from a base64url MIME message.
+    ///
+    /// # Errors
+    /// Classified [`ConnectorError`]; a draft that no longer exists is an error too.
+    pub async fn update_draft(
+        &self,
+        id: &str,
+        raw: &str,
+        thread_id: Option<&str>,
+    ) -> Result<DraftCreated, ConnectorError> {
+        let mut message = serde_json::json!({ "raw": raw });
+        if let Some(t) = thread_id {
+            message["threadId"] = serde_json::Value::String(t.to_owned());
+        }
+        let request = self
+            .http
+            .put(format!("{}/gmail/v1/users/me/drafts/{id}", self.base))
+            .json(&serde_json::json!({ "message": message }));
+        match self.send(request).await? {
+            Some(body) => Self::parse(&body),
+            None => Err(ConnectorError::Other("draft not found".into())),
+        }
+    }
+
     /// Create a draft from a base64url MIME message, optionally inside a thread.
     ///
     /// # Errors

@@ -56,6 +56,10 @@ for t in "${targets[@]}"; do
     cli)
         cargo install --path crates/haste --features human --locked
         sign haste
+        # the build the Claude panel runs: no human verbs; ~/.haste-agent/bin comes first on its PATH
+        cargo install --path crates/haste --locked --root "$HOME/.haste-agent"
+        codesign --force --sign "$identity" "$HOME/.haste-agent/bin/haste"
+        signed+=(haste-agent)
         ;;
     helpers)
         cargo install --path crates/haste-connector-gmail --locked

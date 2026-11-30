@@ -1724,9 +1724,20 @@ fn main() -> io::Result<()> {
                     panel.resize(rows, cols);
                 } else {
                     let (program, args) = haste_tui::claude::launch(&app.settings.claude);
+                    let token = haste_tui::claude::token_path(&base_dir());
+                    if !token.exists() {
+                        // never start it with other rights than the agent's own
+                        app.status = format!(
+                            "no agent token at {}: haste agent register claude --allow read --allow draft --allow reminder.create --allow calendar.create --write-token",
+                            token.display()
+                        );
+                        app.view = haste_tui::app::View::Today;
+                        continue;
+                    }
                     match haste_tui::claude::Panel::spawn(
                         &program,
                         &args,
+                        &haste_tui::claude::agent_env(),
                         &app.settings.claude.workdir_path(),
                         rows,
                         cols,

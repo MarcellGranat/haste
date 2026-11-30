@@ -5,7 +5,7 @@
 //! set by the agent token and the tool rules it is started with, see `launch`.
 
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +34,10 @@ const ALLOWED_TOOLS: [&str; 6] = [
     "WebSearch",
     "WebFetch",
 ];
+/// The agent the panel runs as: its token is `<haste home>/tokens/claude`.
+pub const AGENT_ID: &str = "claude";
+/// Where the agent-facing `haste` build is installed (no send, approve or manage verbs).
+pub const AGENT_BIN: &str = ".haste-agent/bin";
 /// The file Claude Code reads on start, written once into the work folder.
 const INIT_FILE: &str = "CLAUDE.md";
 const INIT_TEXT: &str = "\
@@ -135,6 +139,30 @@ pub struct Panel {
     size: (u16, u16),
 }
 
+/// The agent's token file, which has to exist before the panel starts.
+#[must_use]
+pub fn token_path(base: &Path) -> PathBuf {
+    base.join("tokens").join(AGENT_ID)
+}
+
+/// The environment of the panel: it is the `claude` agent, and the `haste` it finds first on the
+/// path is the agent build. The human token is never named.
+#[must_use]
+pub fn agent_env() -> Vec<(String, String)> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let mut paths = vec![home.join(AGENT_BIN)];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(paths).unwrap_or_default();
+    vec![
+        ("HASTE_AGENT".to_string(), AGENT_ID.to_string()),
+        ("PATH".to_string(), path.to_string_lossy().into_owned()),
+    ]
+}
+
 /// Makes sure the work folder exists and holds the init file Claude Code starts from.
 ///
 /// # Errors
@@ -168,6 +196,7 @@ impl Panel {
     pub fn spawn(
         program: &str,
         args: &[String],
+        env: &[(String, String)],
         cwd: &Path,
         rows: u16,
         cols: u16,
@@ -185,6 +214,10 @@ impl Panel {
         cmd.args(args);
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
+        cmd.env_remove("HASTE_TOKEN_FILE");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
         let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
@@ -351,6 +384,15 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_runs_as_the_claude_agent_with_the_agent_build_first_on_the_path() {
+        let env = agent_env();
+        assert!(env.contains(&("HASTE_AGENT".to_string(), "claude".to_string())));
+        let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
+        assert!(path.contains(".haste-agent/bin"));
+        assert!(token_path(Path::new("/h")).ends_with("tokens/claude"));
+    }
+
+    #[test]
     fn the_work_folder_gets_an_init_file_once() {
         let dir = std::env::temp_dir().join(format!("haste-claude-{}", std::process::id()));
         prepare(&dir).unwrap();
@@ -371,6 +413,7 @@ mod tests {
         let mut panel = Panel::spawn(
             "/bin/echo",
             &["hello".to_string()],
+            &[],
             &std::env::temp_dir(),
             5,
             20,

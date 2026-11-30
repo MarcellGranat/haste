@@ -1837,7 +1837,7 @@ fn main() -> io::Result<()> {
                     match haste_tui::claude::Panel::spawn(
                         &program,
                         &args,
-                        &haste_tui::claude::agent_env(),
+                        &haste_tui::claude::agent_env(&app.settings.claude.workdir_path()),
                         &app.settings.claude.workdir_path(),
                         rows,
                         cols,

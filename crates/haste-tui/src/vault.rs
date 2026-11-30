@@ -50,7 +50,10 @@ pub const FILES: [(&str, &str); 12] = [
 /// The folder that holds the values; the agent is never allowed in it.
 pub const SECRETS_DIR: &str = "secrets";
 /// Folders that exist even when empty.
-const DIRS: [&str; 3] = ["cases", "people", "templates"];
+const DIRS: [&str; 4] = ["cases", "people", "templates", "filled"];
+
+/// The folder the filled copies of documents go to; the agent is never allowed in it.
+pub const FILLED_DIR: &str = "filled";
 
 /// Makes the folder an Obsidian vault: every missing file and folder is created, none is changed.
 /// `secrets/` and the file in it are readable by the user alone.
@@ -78,10 +81,13 @@ pub fn ensure(workdir: &Path) -> io::Result<()> {
             .mode(if private { 0o600 } else { 0o644 });
         io::Write::write_all(&mut options.open(&path)?, text.as_bytes())?;
     }
-    std::fs::set_permissions(
-        workdir.join(SECRETS_DIR),
-        std::fs::Permissions::from_mode(0o700),
-    )
+    for private in [SECRETS_DIR, FILLED_DIR] {
+        std::fs::set_permissions(
+            workdir.join(private),
+            std::fs::Permissions::from_mode(0o700),
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -122,10 +128,21 @@ mod tests {
         ensure(&dir).unwrap();
         let mode = |p: &str| std::fs::metadata(dir.join(p)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode("secrets"), 0o700);
+        assert_eq!(mode("filled"), 0o700);
         assert_eq!(mode("secrets/secrets.yaml"), 0o600);
         let catalog = std::fs::read_to_string(dir.join("secrets-catalog.yaml")).unwrap();
-        assert!(catalog.contains("id: mother_birth_name") && catalog.contains("name_hu:"));
+        assert!(catalog.contains("id: mother.birth_name_full") && catalog.contains("name_hu:"));
         assert!(!catalog.contains("value:"));
+        // the variants of the name, the address, the phone and the bank account are there
+        for id in [
+            "name.id_card",
+            "name.ascii",
+            "address.house_number",
+            "phone.domestic",
+            "bank.main.account_domestic",
+        ] {
+            assert!(catalog.contains(&format!("id: {id}")), "{id}");
+        }
         assert!(std::fs::read_to_string(dir.join(".gitignore"))
             .unwrap()
             .contains('*'));

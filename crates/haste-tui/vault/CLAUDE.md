@@ -27,10 +27,19 @@ You run inside haste's Claude panel. This folder is your workspace and an Obsidi
 
 ## Secrets
 
-- `secrets-catalog.yaml` lists the personal data the user keeps (name, birth date, bank accounts,
-  ...) by id, Hungarian and English name and a description. It has NO values.
-- Never open `secrets/`, never guess or invent a value and never write one down. Refer to an item
-  by its id and tell the user which value is needed.
+- `secrets-catalog.yaml` lists the personal data the user keeps by id, Hungarian and English
+  name and description, with NO values. Ids are grouped: `name.*` (full name in Hungarian and
+  English order, as on the ID card, in English letters, family name, given name), `mother.*`,
+  `birth.*`, `address.*` (every detail), `phone.*` (domestic `06 30 ...`, international),
+  `email.*`, `bank.*` (domestic account number, IBAN), `tax_id`, `taj_number`, ...
+- Never open `secrets/` or `filled/`, never guess, invent or write down a value.
+- To fill a form or document: write it in the case folder with placeholders `{{secret:ID}}` (pick
+  the variant the form asks for, e.g. `{{secret:name.id_card}}`), run
+  `haste-secret check FILE`, then `haste-secret fill FILE`. The filled copy lands in `filled/`,
+  which you cannot read; tell the user where it is. If an id has no value yet, tell the user which
+  one to fill in. `haste-secret list [PREFIX]` shows the ids.
+- Do not put personal data into drafts, notes or messages: say which items are needed and let the
+  user add them.
 
 ## haste
 

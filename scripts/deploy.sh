@@ -60,6 +60,8 @@ for t in "${targets[@]}"; do
         cargo install --path crates/haste --locked --root "$HOME/.haste-agent"
         codesign --force --sign "$identity" "$HOME/.haste-agent/bin/haste"
         signed+=(haste-agent)
+        # the command the agent fills documents with; it never prints a personal value
+        install -m 755 scripts/haste-secret.py "$HOME/.haste-agent/bin/haste-secret"
         ;;
     helpers)
         cargo install --path crates/haste-connector-gmail --locked

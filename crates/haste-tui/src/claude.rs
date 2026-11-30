@@ -30,13 +30,17 @@ const READ_CHUNK: usize = 8192;
 /// Google Calendar. Editing a reminder or an event (`haste reminder complete`, `haste event
 /// update`), other commands, file edits (except in `cases/`, the agent's own area) and anything
 /// outside the work folder ask first.
-const ALLOWED_TOOLS: [&str; 18] = [
+const ALLOWED_TOOLS: [&str; 21] = [
     "Bash(haste thread:*)",
     "Bash(haste reminder list:*)",
     "Bash(haste event list:*)",
     "Bash(haste draft:*)",
     "Bash(haste reminder create:*)",
     "Bash(haste event create:*)",
+    // fill a document with the user's personal data; the CLI never prints a value
+    "Bash(haste-secret list:*)",
+    "Bash(haste-secret check:*)",
+    "Bash(haste-secret fill:*)",
     "WebSearch",
     "WebFetch",
     "Edit(cases/**)",
@@ -53,7 +57,7 @@ const ALLOWED_TOOLS: [&str; 18] = [
 /// Never usable here, not even after asking: everything in the connected Gmail and Google
 /// Calendar that sends or writes (drafts are made with `haste draft` so they reach the Outbox),
 /// and the browser.
-const DENIED_TOOLS: [&str; 35] = [
+const DENIED_TOOLS: [&str; 37] = [
     "mcp__claude_ai_Gmail__send_message",
     "mcp__claude_ai_Gmail__reply",
     "mcp__claude_ai_Gmail__forward",
@@ -90,6 +94,9 @@ const DENIED_TOOLS: [&str; 35] = [
     // the personal-data values: not to read, list, search or change (Edit covers Write too)
     "Read(secrets/**)",
     "Edit(secrets/**)",
+    // the filled copies hold the values too
+    "Read(filled/**)",
+    "Edit(filled/**)",
 ];
 /// What the `claude` agent may ask haste for. Editing a reminder or an event is granted but not
 /// pre-approved in Claude Code, so the panel asks the user first.
@@ -207,7 +214,7 @@ pub fn token_path(base: &Path) -> PathBuf {
 /// The environment of the panel: it is the `claude` agent, and the `haste` it finds first on the
 /// path is the agent build. The human token is never named.
 #[must_use]
-pub fn agent_env() -> Vec<(String, String)> {
+pub fn agent_env(workdir: &Path) -> Vec<(String, String)> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -218,6 +225,11 @@ pub fn agent_env() -> Vec<(String, String)> {
     let path = std::env::join_paths(paths).unwrap_or_default();
     let mut env = vec![
         ("HASTE_AGENT".to_string(), AGENT_ID.to_string()),
+        // where `haste-secret` finds the vault
+        (
+            "HASTE_WORKDIR".to_string(),
+            workdir.to_string_lossy().into_owned(),
+        ),
         ("PATH".to_string(), path.to_string_lossy().into_owned()),
     ];
     // no telemetry, error reports or surveys from the panel's sessions
@@ -504,6 +516,7 @@ mod tests {
             "haste thread",
             "haste reminder list",
             "haste event list",
+            "haste-secret fill",
             "Gmail__search_threads",
             "Calendar__list_events",
             "haste draft",
@@ -519,8 +532,9 @@ mod tests {
 
     #[test]
     fn the_panel_runs_as_the_claude_agent_with_the_agent_build_first_on_the_path() {
-        let env = agent_env();
+        let env = agent_env(Path::new("/w"));
         assert!(env.contains(&("HASTE_AGENT".to_string(), "claude".to_string())));
+        assert!(env.contains(&("HASTE_WORKDIR".to_string(), "/w".to_string())));
         let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
         assert!(path.contains(".haste-agent/bin"));
         assert!(env.contains(&("DISABLE_TELEMETRY".to_string(), "1".to_string())));
@@ -532,7 +546,12 @@ mod tests {
         let (_, args) = launch(&ClaudeSettings::default());
         // an Edit rule covers every tool that changes files, Write included
         assert!(args[5].contains("Edit(cases/**)") && !args[5].contains("Write("));
-        for want in ["Read(secrets/**)", "Edit(secrets/**)"] {
+        for want in [
+            "Read(secrets/**)",
+            "Edit(secrets/**)",
+            "Read(filled/**)",
+            "Edit(filled/**)",
+        ] {
             assert!(args[7].contains(want), "{want}");
         }
         // the people and the rules still ask before they are edited

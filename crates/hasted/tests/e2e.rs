@@ -94,6 +94,8 @@ impl Harness {
             principal_id: principal.into(),
             idempotency_key: key.into(),
             payload: Payload::Draft {
+                subject: None,
+                source: None,
                 attachments: Vec::new(),
                 to: Some("ana@x.org".into()),
                 body: "hi".into(),
@@ -156,6 +158,8 @@ fn code(r: &Response) -> Option<ErrorCode> {
 fn draft(thread: &str, key: &str) -> RequestBody {
     RequestBody::Propose {
         payload: Payload::Draft {
+            subject: None,
+            source: None,
             attachments: Vec::new(),
             to: Some("ana@x.org".into()),
             body: "hi".into(),
@@ -712,6 +716,8 @@ async fn expiry_pass_expires_overdue_proposals() {
             &human, // the human's draft waits for its own approval; an agent's is approved at once
             RequestBody::Propose {
                 payload: Payload::Draft {
+                    subject: None,
+                    source: None,
                     attachments: Vec::new(),
                     to: None,
                     body: "x".into(),

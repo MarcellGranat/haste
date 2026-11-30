@@ -97,6 +97,13 @@ pub enum Payload {
         /// send. Only the human's own drafts may carry any.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+        /// A new message (no thread): its subject.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+        /// A new message (no thread): the source it goes out from, as `Source::as_name` says.
+        /// Then `to` may hold several addresses, separated by commas.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     Archive,
     Snooze {

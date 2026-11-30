@@ -38,16 +38,26 @@ const ACTOR: &str = "sync";
 
 static MISSES: OnceLock<Mutex<HashMap<String, u8>>> = OnceLock::new();
 
-fn body_of(p: &Proposal) -> Option<&str> {
-    match &p.payload {
-        Payload::Draft { body, .. } => Some(body),
-        _ => None,
-    }
-}
-
 /// Text compared without line-ending and trailing-space differences.
 fn normal(text: &str) -> String {
     text.replace("\r\n", "\n").trim().to_owned()
+}
+
+/// The provider's draft says something else than the proposal: its text, and for a new message
+/// also its recipients or subject.
+fn differs(p: &Proposal, r: &RemoteDraft) -> bool {
+    let Payload::Draft {
+        to, body, subject, ..
+    } = &p.payload
+    else {
+        return false;
+    };
+    if normal(body) != normal(&r.body) {
+        return true;
+    }
+    p.source_thread_id.is_none()
+        && (subject.as_deref().map(str::trim) != r.subject.as_deref().map(str::trim)
+            || to.as_deref().map(str::trim) != r.to.as_deref().map(str::trim))
 }
 
 fn draft_id(p: &Proposal) -> Option<&str> {
@@ -126,8 +136,7 @@ pub fn reconcile(
             .iter()
             .find(|p| draft_id(p) == Some(&r.draft_id) && p.state == ProposalState::Approved);
         if let Some(active) = active {
-            let differs = body_of(active).is_some_and(|b| normal(b) != normal(&r.body));
-            if differs
+            if differs(active, r)
                 && r.changed_at > active.updated_at
                 && now - active.updated_at >= ECHO_GRACE_SECS
             {
@@ -141,24 +150,43 @@ pub fn reconcile(
                     active.source_thread_id.clone(),
                     to,
                     r,
+                    source,
+                    Some(active),
                     now,
                 ) {
                     changed.push(p);
                 }
             }
         } else if !known.contains(r.draft_id.as_str()) {
-            let Some(thread) = r
+            let thread = r
                 .thread_external_id
                 .as_deref()
-                .and_then(|ext| store.find_thread(source, ext).ok().flatten())
-            else {
-                continue;
-            };
-            if live_threads.contains(thread.id.as_str()) {
-                continue; // one live draft per thread: never push another one out
-            }
-            if let Some(p) = adopt(store, HUMAN, Some(thread.id), r.to.clone(), r, now) {
-                changed.push(p);
+                .and_then(|ext| store.find_thread(source, ext).ok().flatten());
+            match thread {
+                Some(thread) => {
+                    if live_threads.contains(thread.id.as_str()) {
+                        continue; // one live draft per thread: never push another one out
+                    }
+                    if let Some(p) = adopt(
+                        store,
+                        HUMAN,
+                        Some(thread.id),
+                        r.to.clone(),
+                        r,
+                        source,
+                        None,
+                        now,
+                    ) {
+                        changed.push(p);
+                    }
+                }
+                // not a reply in a thread haste has: a new message, if it has a subject
+                None if r.subject.is_some() => {
+                    if let Some(p) = adopt(store, HUMAN, None, r.to.clone(), r, source, None, now) {
+                        changed.push(p);
+                    }
+                }
+                None => {}
             }
         }
     }
@@ -182,18 +210,25 @@ pub fn reconcile(
 
 /// A new approved draft with the provider's text; it supersedes the proposal before it and is
 /// tied to the same provider draft. Nothing is sent to the provider (it is the source here).
+#[allow(clippy::too_many_arguments)]
 fn adopt(
     store: &Store,
     principal_id: &str,
     thread_id: Option<String>,
     to: Option<String>,
     remote: &RemoteDraft,
+    source: &Source,
+    replaces: Option<&Proposal>,
     now: i64,
 ) -> Option<Proposal> {
+    let thread_less = thread_id.is_none();
     let new = NewProposal {
         principal_id: principal_id.to_owned(),
         idempotency_key: format!("provider-draft:{}:{}", remote.draft_id, remote.changed_at),
         payload: Payload::Draft {
+            // a draft with no thread of ours is a new message: it brings its own subject
+            subject: thread_less.then(|| remote.subject.clone()).flatten(),
+            source: thread_less.then(|| source.as_name()),
             to,
             body: remote.body.clone(),
             attachments: Vec::new(),
@@ -207,6 +242,10 @@ fn adopt(
     let (proposal, created, _) = store.create_proposal(&new).ok()?;
     if !created {
         return None;
+    }
+    // a thread supersedes the draft before it by itself; a new message does not
+    if let Some(old) = replaces.filter(|_| thread_less) {
+        let _ = store.reject_proposal(&old.id, Some("replaced by the provider's version"), now);
     }
     store.approve_proposal(&proposal.id, true, now).ok()?;
     store

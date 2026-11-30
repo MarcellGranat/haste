@@ -95,15 +95,20 @@ fn plain_text(part: &ApiPart) -> Option<String> {
     })
 }
 
-/// What a draft says: the `To` address, the plain-text body, and whether haste may take it over
-/// (a `text/plain` part and no attachment).
+/// What a draft says: every `To` address (joined by commas), the subject, the plain-text body,
+/// and whether haste may take it over (a `text/plain` part and no attachment).
 #[must_use]
-pub fn draft_content(part: &ApiPart) -> (Option<String>, String, bool) {
-    let to = header(part, "To").and_then(|h| addresses(h).into_iter().next());
+pub fn draft_content(part: &ApiPart) -> (Option<String>, Option<String>, String, bool) {
+    let to = header(part, "To")
+        .map(|h| addresses(h).join(", "))
+        .filter(|t| !t.is_empty());
+    let subject = header(part, "Subject")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let plain = part_text(part, "text/plain");
     let editable = plain.is_some() && !has_attachment(part);
     let body = plain.or_else(|| plain_text(part)).unwrap_or_default();
-    (to, body, editable)
+    (to, subject, body, editable)
 }
 
 fn has_attachment(part: &ApiPart) -> bool {

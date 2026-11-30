@@ -476,10 +476,11 @@ impl GmailConnector {
 
     async fn send_message(&self, draft: &DraftToSend) -> Result<SendReceipt, ConnectorError> {
         let refused = |why: &str| ConnectorError::Other(format!("send refused: {why}"));
-        let to = draft
-            .recipients
-            .first()
-            .ok_or_else(|| refused("no recipient"))?;
+        if draft.recipients.is_empty() {
+            return Err(refused("no recipient"));
+        }
+        // a reply has one recipient; a new message may have several, all in To
+        let to = &draft.recipients.join(", ");
         let subject = draft
             .subject
             .as_deref()
@@ -548,7 +549,11 @@ impl GmailConnector {
                 .find(|h| h.name.eq_ignore_ascii_case(name))
                 .map(|h| h.value.clone())
         };
-        let mut subject = "(no subject)".to_owned();
+        // a new message brings its own subject; a reply takes it from the thread below
+        let mut subject = draft
+            .subject
+            .clone()
+            .unwrap_or_else(|| "(no subject)".to_owned());
         let (mut in_reply_to, mut references, mut fallback_to) = (None, None, None);
         if let Some(thread) = &thread {
             let parts: Vec<ApiPart> = thread
@@ -684,7 +689,7 @@ impl Connector for GmailConnector {
                 let Some(payload) = &draft.message.payload else {
                     continue;
                 };
-                let (to, body, editable) = crate::mapper::draft_content(payload);
+                let (to, subject, body, editable) = crate::mapper::draft_content(payload);
                 let changed_at = draft
                     .message
                     .internal_date
@@ -695,6 +700,7 @@ impl Connector for GmailConnector {
                     draft_id: draft.id,
                     thread_external_id: Some(draft.message.thread_id).filter(|t| !t.is_empty()),
                     to,
+                    subject,
                     body,
                     editable,
                     changed_at,

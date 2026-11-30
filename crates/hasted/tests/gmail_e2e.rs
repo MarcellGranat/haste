@@ -164,6 +164,8 @@ async fn draft_proposal(h: &Harness, _agent: &str, thread: &str, key: &str) -> S
         principal_id: "agent-a".into(),
         idempotency_key: key.into(),
         payload: Payload::Draft {
+            subject: None,
+            source: None,
             attachments: Vec::new(),
             to: None,
             body: "Noon is great.".into(),
@@ -513,6 +515,8 @@ async fn an_agents_draft_is_a_draft_at_once_and_only_the_human_can_send_it() {
         &agent,
         RequestBody::Propose {
             payload: Payload::Draft {
+                subject: None,
+                source: None,
                 attachments: Vec::new(),
                 to: None,
                 body: "from the agent".into(),
@@ -543,6 +547,117 @@ async fn an_agents_draft_is_a_draft_at_once_and_only_the_human_can_send_it() {
     assert_eq!(h.google.count("/gmail/v1/users/me/messages/send"), 0);
 }
 
+#[tokio::test]
+async fn a_new_message_without_a_thread_becomes_a_gmail_draft_and_goes_to_all_its_recipients() {
+    let h = boot().await;
+    let proposed = human(
+        &h,
+        RequestBody::Propose {
+            payload: Payload::Draft {
+                attachments: Vec::new(),
+                to: Some("ana@x.org, bela@y.org".into()),
+                body: "See you Friday.".into(),
+                subject: Some("Friday".into()),
+                source: Some("gmail".into()),
+            },
+            thread_id: None,
+            idempotency_key: "n1".into(),
+            hints: None,
+        },
+    )
+    .await;
+    let Response::Proposal { proposal } = proposed else {
+        panic!("{proposed:?}")
+    };
+    let approved = human(
+        &h,
+        RequestBody::Approve {
+            proposal_id: proposal.id.clone(),
+            acknowledge_stale: false,
+        },
+    )
+    .await;
+    let Response::Proposal { proposal } = approved else {
+        panic!("{approved:?}")
+    };
+    assert_eq!(proposal.result.as_deref(), Some("draft:draft-1"));
+    let made = h
+        .google
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "POST" && r.path == "/gmail/v1/users/me/drafts")
+        .expect("the Gmail draft was made");
+    assert!(!made.body.contains("threadId"), "it starts a new thread");
+
+    let Response::SendPreview { preview } = human(
+        &h,
+        RequestBody::SendPreview {
+            proposal_id: proposal.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("no preview")
+    };
+    assert_eq!(preview.recipients, ["ana@x.org", "bela@y.org"]);
+    assert_eq!(preview.subject, "Friday");
+    let sent = human(
+        &h,
+        RequestBody::Send {
+            proposal_id: proposal.id.clone(),
+            acknowledge_stale: false,
+            recipients_digest: preview.recipients_digest,
+        },
+    )
+    .await;
+    let Response::Proposal { proposal } = sent else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(proposal.state, ProposalState::Sent);
+    assert_eq!(h.google.count("/gmail/v1/users/me/messages/send"), 1);
+    // the agent build cannot send a new message either
+    let agent = register(&h, "agent-a", PrincipalKind::Agent).await;
+    let forged = call_with(
+        &h,
+        &agent,
+        RequestBody::Send {
+            proposal_id: proposal.id,
+            acknowledge_stale: true,
+            recipients_digest: "x".into(),
+        },
+    )
+    .await;
+    assert_eq!(code(&forged), Some(ErrorCode::Denied));
+}
+
+#[tokio::test]
+async fn a_gmail_draft_without_a_known_thread_comes_in_as_a_new_message() {
+    use haste_core::proposal::Payload;
+    use std::collections::HashMap;
+    let h = boot().await;
+    let store = &h.daemon.state.store;
+    let t0 = haste_core::time::now_secs();
+    let mut draft = remote("draft-5", "t-unknown", "Hello there", t0 - 1000);
+    draft.subject = Some("Dinner".into());
+    draft.to = Some("ana@x.org, bela@y.org".into());
+    let mut misses = HashMap::new();
+    let changed = haste_daemon_reconcile(store, &[draft], t0, &mut misses);
+    assert_eq!(changed.len(), 1);
+    let Payload::Draft {
+        subject,
+        source,
+        to,
+        ..
+    } = &changed[0].payload
+    else {
+        panic!("not a draft")
+    };
+    assert_eq!(subject.as_deref(), Some("Dinner"));
+    assert_eq!(source.as_deref(), Some("gmail"));
+    assert_eq!(to.as_deref(), Some("ana@x.org, bela@y.org"));
+    assert!(changed[0].source_thread_id.is_none());
+}
+
 fn draft_calls(h: &Harness, method: &str) -> usize {
     h.google
         .requests()
@@ -556,6 +671,8 @@ async fn approved_draft(h: &Harness, thread: &str, key: &str) -> haste_core::Pro
         h,
         RequestBody::Propose {
             payload: Payload::Draft {
+                subject: None,
+                source: None,
                 attachments: Vec::new(),
                 to: None,
                 body: format!("text {key}"),
@@ -619,6 +736,7 @@ fn remote(
         draft_id: id.into(),
         thread_external_id: Some(thread.into()),
         to: None,
+        subject: Some("Re: lunch".into()),
         body: body.into(),
         editable: true,
         changed_at,
@@ -703,6 +821,8 @@ async fn only_the_human_can_attach_files_and_they_go_out_in_a_multipart_message(
     std::os::unix::fs::symlink("/etc/hosts", dir.join("100-link")).unwrap();
     let propose = |names: &[&str], key: &str| RequestBody::Propose {
         payload: Payload::Draft {
+            subject: None,
+            source: None,
             attachments: names.iter().map(|n| (*n).to_owned()).collect(),
             to: None,
             body: "Here it is.".into(),

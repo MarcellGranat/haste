@@ -746,6 +746,8 @@ pub fn build_body(command: &Command) -> Result<RequestBody, CliError> {
             };
             RequestBody::Propose {
                 payload: Payload::Draft {
+                    subject: None,
+                    source: None,
                     to: a.to.clone(),
                     body,
                     attachments: Vec::new(),

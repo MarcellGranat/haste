@@ -2730,24 +2730,39 @@ fn create_provider_draft(
     proposal: &haste_core::Proposal,
     now: i64,
 ) -> haste_core::Proposal {
-    let Payload::Draft { to, body, .. } = &proposal.payload else {
+    let Payload::Draft {
+        to,
+        body,
+        subject,
+        source,
+        ..
+    } = &proposal.payload
+    else {
         return proposal.clone();
     };
-    let Some(thread_id) = &proposal.source_thread_id else {
-        return proposal.clone();
+    // a reply is made in its thread; a new message names its own source and subject
+    let (draft_source, thread_external_id) = match &proposal.source_thread_id {
+        Some(thread_id) => {
+            let Ok(Some((thread, _))) = state.store.get_thread(thread_id) else {
+                return proposal.clone();
+            };
+            (thread.source, Some(thread.external_id))
+        }
+        None => match source {
+            Some(name) => (Source::from(name.clone()), None),
+            None => return proposal.clone(),
+        },
     };
-    let Ok(Some((thread, _))) = state.store.get_thread(thread_id) else {
-        return proposal.clone();
-    };
-    let Some(connector) = state.connector_for(&thread.source) else {
+    let Some(connector) = state.connector_for(&draft_source) else {
         return proposal.clone();
     };
     if !connector.capabilities().draft {
         return proposal.clone();
     }
     let draft = DraftToSend {
-        thread_id: Some(thread.external_id.clone()),
+        thread_id: thread_external_id,
         to: to.clone(),
+        subject: subject.clone(),
         body: body.clone(),
         ..Default::default()
     };
@@ -2756,7 +2771,10 @@ fn create_provider_draft(
         hooks: state,
     };
     // an edit of a draft that already has a provider draft updates that one: one draft per thread
-    let replaced = state.store.replaced_draft_id(thread_id).ok().flatten();
+    let replaced = proposal
+        .source_thread_id
+        .as_deref()
+        .and_then(|thread_id| state.store.replaced_draft_id(thread_id).ok().flatten());
     let updated = replaced.and_then(|id| {
         tokio::runtime::Handle::current()
             .block_on(guard.update_draft(&id, &draft))
@@ -2775,7 +2793,7 @@ fn create_provider_draft(
                 Some(&proposal.id),
                 Some(&format!(
                     "source={} draft_id={}",
-                    thread.source.as_name(),
+                    draft_source.as_name(),
                     receipt.draft_id
                 )),
             );
@@ -2862,13 +2880,20 @@ fn delete_provider_draft(state: &State, actor: &Principal, proposal: &haste_core
     else {
         return;
     };
-    let Some(thread_id) = &proposal.source_thread_id else {
-        return;
+    let source = match (&proposal.source_thread_id, &proposal.payload) {
+        (Some(thread_id), _) => match state.store.get_thread(thread_id) {
+            Ok(Some((thread, _))) => thread.source,
+            _ => return,
+        },
+        (
+            None,
+            Payload::Draft {
+                source: Some(name), ..
+            },
+        ) => Source::from(name.clone()),
+        _ => return,
     };
-    let Ok(Some((thread, _))) = state.store.get_thread(thread_id) else {
-        return;
-    };
-    let Some(connector) = state.connector_for(&thread.source) else {
+    let Some(connector) = state.connector_for(&source) else {
         return;
     };
     let guard = Guarded {
@@ -2884,7 +2909,7 @@ fn delete_provider_draft(state: &State, actor: &Principal, proposal: &haste_core
         "draft.delete",
         outcome,
         Some(&proposal.id),
-        Some(&format!("source={}", thread.source.as_name())),
+        Some(&format!("source={}", source.as_name())),
     );
 }
 
@@ -3501,6 +3526,8 @@ fn resolve_send(
         to,
         body,
         attachments: attachment_names,
+        subject: new_subject,
+        source: new_source,
     } = &proposal.payload
     else {
         return Err(fail(
@@ -3509,7 +3536,16 @@ fn resolve_send(
         ));
     };
     let Some(thread_id) = proposal.source_thread_id.clone() else {
-        return Err(fail(ErrorCode::Validation, "no_source_thread"));
+        // a new message: it names its source, its recipients and its subject itself
+        return resolve_new_mail(
+            state,
+            proposal,
+            new_source.as_deref(),
+            to.as_deref(),
+            new_subject.as_deref(),
+            body,
+            attachment_names,
+        );
     };
     let thread = match state.store.get_thread(&thread_id) {
         Ok(Some((t, _))) => t,
@@ -3597,6 +3633,67 @@ fn resolve_send(
         recipients,
         subject,
         body: body.clone(),
+        approval_draft_id: proposal
+            .result
+            .as_deref()
+            .and_then(|r| r.strip_prefix("draft:"))
+            .map(str::to_owned),
+        attachments,
+        stale,
+    })
+}
+
+/// Resolve a new message (a draft with no thread): the source, the recipients (several only for
+/// Gmail) and the subject come from the draft. Refusals carry a fixed reason label.
+fn resolve_new_mail(
+    state: &State,
+    proposal: &haste_core::Proposal,
+    source: Option<&str>,
+    to: Option<&str>,
+    subject: Option<&str>,
+    body: &str,
+    attachment_names: &[String],
+) -> Result<ResolvedSend, Box<Response>> {
+    let fail = |code: ErrorCode, msg: &str| Box::new(err(code, msg));
+    let Some(source) = source.map(|s| Source::from(s.to_owned())) else {
+        return Err(fail(ErrorCode::Validation, "no_source_thread"));
+    };
+    if state.connector_for(&source).is_none() {
+        return Err(fail(
+            ErrorCode::Validation,
+            "no connector registered for this source",
+        ));
+    }
+    if SendScope::of(&source) != Some(SendScope::Mail) {
+        return Err(fail(ErrorCode::Validation, "cannot send to this source"));
+    }
+    if body.trim().is_empty() || body.len() > MAX_SEND_BODY_BYTES {
+        return Err(fail(ErrorCode::Validation, "body_length"));
+    }
+    let attachments = load_attachments(state, attachment_names)
+        .map_err(|why| fail(ErrorCode::Validation, why))?;
+    let recipients = haste_core::send::split_recipients(to.unwrap_or_default());
+    validate_recipients(&recipients).map_err(|why| fail(ErrorCode::Validation, why))?;
+    if source != Source::Gmail && recipients.len() > 1 {
+        return Err(fail(ErrorCode::Validation, "one_recipient_for_this_source"));
+    }
+    let subject = subject.unwrap_or_default().trim().to_owned();
+    if subject.is_empty() {
+        return Err(fail(ErrorCode::Validation, "no_subject"));
+    }
+    validate_subject(&subject).map_err(|why| fail(ErrorCode::Validation, why))?;
+    let stale = state
+        .store
+        .get_proposal(&proposal.id)
+        .map(|p| p.stale)
+        .unwrap_or(false);
+    Ok(ResolvedSend {
+        digest: with_attachments_digest(recipients_digest(&recipients), &attachments),
+        source,
+        thread_external_id: String::new(),
+        recipients,
+        subject,
+        body: body.to_owned(),
         approval_draft_id: proposal
             .result
             .as_deref()
@@ -3891,7 +3988,7 @@ fn send(
         state: haste_core::proposal::ProposalState::Executing,
     });
     let draft = DraftToSend {
-        thread_id: Some(resolved.thread_external_id.clone()),
+        thread_id: Some(resolved.thread_external_id.clone()).filter(|t| !t.is_empty()),
         to: resolved.recipients.first().cloned(),
         body: resolved.body.clone(),
         recipients: resolved.recipients.clone(),

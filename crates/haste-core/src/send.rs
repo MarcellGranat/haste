@@ -8,7 +8,7 @@ use crate::connector::{CallError, ConnectorError};
 use crate::model::Source;
 
 /// Recipients per send. One in v1: no Cc, no Bcc, no reply-all.
-pub const MAX_RECIPIENTS: usize = 1;
+pub const MAX_RECIPIENTS: usize = 10;
 /// Largest body, in bytes, accepted for a send.
 pub const MAX_SEND_BODY_BYTES: usize = 32 * 1024;
 /// Longest subject, in bytes.
@@ -133,6 +133,16 @@ pub fn validate_subject(subject: &str) -> Result<(), &'static str> {
         return Err("subject_length");
     }
     Ok(())
+}
+
+/// The addresses in a `to` field that names several, separated by commas or semicolons.
+#[must_use]
+pub fn split_recipients(to: &str) -> Vec<String> {
+    to.split([',', ';'])
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Validate a recipient list: at most [`MAX_RECIPIENTS`], at least one, each address valid.
@@ -601,7 +611,13 @@ mod tests {
         assert_eq!(validate_recipients(&one), Ok(()));
         assert_eq!(validate_recipients(&[]), Err("no_recipient"));
         let two = vec!["a@b.co".to_owned(), "c@d.co".to_owned()];
-        assert_eq!(validate_recipients(&two), Err("too_many_recipients"));
+        assert_eq!(validate_recipients(&two), Ok(()));
+        let many: Vec<String> = (0..=MAX_RECIPIENTS).map(|i| format!("a{i}@b.co")).collect();
+        assert_eq!(validate_recipients(&many), Err("too_many_recipients"));
+        assert_eq!(
+            split_recipients("a@b.co, c@d.co;e@f.co,,"),
+            ["a@b.co", "c@d.co", "e@f.co"]
+        );
         assert_eq!(
             validate_recipients(&["bad".to_owned()]),
             Err("address_shape")

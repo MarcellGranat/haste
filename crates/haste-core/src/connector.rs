@@ -183,7 +183,9 @@ pub struct RemoteDraft {
     pub draft_id: String,
     /// The provider's thread id (a thread's `external_id`), when the draft belongs to one.
     pub thread_external_id: Option<String>,
+    /// Every address in `To`, joined by commas.
     pub to: Option<String>,
+    pub subject: Option<String>,
     pub body: String,
     /// Plain text with no attachments: the only drafts haste can take over and write back.
     pub editable: bool,

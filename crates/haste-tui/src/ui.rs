@@ -879,9 +879,9 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     // after `c`: what the next key copies
     if app.copy_pending {
         return vec![
-            ("c", "sender + subject"),
-            ("b", "all messages (markdown)"),
-            ("l", "last message"),
+            ("c", "sender + subject / title"),
+            ("b", "everything (markdown)"),
+            ("l", "last message / notes"),
             ("a", "to the agent"),
             ("Esc", "cancel"),
         ];

@@ -1,7 +1,7 @@
 //! What the copy keys (`c` then `c`, `b`, `l` or `a`) put on the clipboard or hand to the agent.
 
 use haste_core::model::{Message, Thread};
-use haste_proto::ThreadView;
+use haste_proto::{EventView, ReminderView, ThreadView};
 
 /// The longest text handed to the agent; the newest messages are kept.
 pub const MAX_AGENT_CHARS: usize = 20_000;
@@ -110,6 +110,105 @@ pub fn for_agent(view: &ThreadView, messages: &[Message], tz_offset: i64) -> Str
         "About this thread (haste thread id {}, `haste thread show {}`):\n\n{body}\n",
         view.thread.id, view.thread.id
     )
+}
+
+/// What the copy keys give for a TODO item or a calendar event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemTexts {
+    /// `cc`: one line.
+    pub line: String,
+    /// `cb`: everything, as markdown.
+    pub markdown: String,
+    /// `cl`: the notes (TODO) or the description (event) alone; the markdown when there are none.
+    pub notes: String,
+    /// `ca`: what the agent is told, with the id to look it up by.
+    pub agent: String,
+}
+
+fn when(secs: i64, tz_offset: i64) -> String {
+    stamp(secs, tz_offset)
+}
+
+/// The texts for a TODO item.
+#[must_use]
+pub fn todo_texts(view: &ReminderView, tz_offset: i64) -> ItemTexts {
+    let r = &view.reminder;
+    let due = r.due_at.map(|d| when(d, tz_offset));
+    let line = match &due {
+        Some(d) => format!("{} — due {d}", r.title),
+        None => r.title.clone(),
+    };
+    let mut markdown = format!("# {}\n\n", r.title);
+    if let Some(d) = &due {
+        markdown.push_str(&format!("- Due: {d}\n"));
+    }
+    if !r.list_name.is_empty() {
+        markdown.push_str(&format!("- List: {}\n", r.list_name));
+    }
+    if !view.tags.is_empty() {
+        markdown.push_str(&format!("- Labels: {}\n", view.tags.join(", ")));
+    }
+    markdown.push_str(&format!("- Takes: {} min\n", view.minutes));
+    if !r.notes_snippet.trim().is_empty() {
+        markdown.push_str(&format!("\n{}\n", r.notes_snippet.trim()));
+    }
+    let notes = Some(r.notes_snippet.trim())
+        .filter(|n| !n.is_empty())
+        .map_or_else(|| markdown.clone(), str::to_owned);
+    let agent = format!(
+        "About this to-do item (haste reminder id {}, `haste reminder list`):\n\n{markdown}",
+        r.id
+    );
+    ItemTexts {
+        line,
+        markdown,
+        notes,
+        agent,
+    }
+}
+
+/// The texts for a calendar event.
+#[must_use]
+pub fn event_texts(view: &EventView, tz_offset: i64) -> ItemTexts {
+    let e = &view.event;
+    let span = if e.all_day {
+        let day = when(e.start_at, tz_offset);
+        day.split(' ').next().unwrap_or_default().to_owned()
+    } else {
+        let end = when(e.end_at, tz_offset);
+        format!(
+            "{}–{}",
+            when(e.start_at, tz_offset),
+            end.split(' ').nth(1).unwrap_or_default()
+        )
+    };
+    let line = format!("{} — {span}", e.title);
+    let mut markdown = format!("# {}\n\n- When: {span}\n", e.title);
+    if !view.calendar_name.is_empty() {
+        markdown.push_str(&format!("- Calendar: {}\n", view.calendar_name));
+    }
+    if !e.location.is_empty() {
+        markdown.push_str(&format!("- Where: {}\n", e.location));
+    }
+    if !e.attendees.is_empty() {
+        markdown.push_str(&format!("- With: {}\n", e.attendees.join(", ")));
+    }
+    if !e.description_snippet.trim().is_empty() {
+        markdown.push_str(&format!("\n{}\n", e.description_snippet.trim()));
+    }
+    let notes = Some(e.description_snippet.trim())
+        .filter(|n| !n.is_empty())
+        .map_or_else(|| markdown.clone(), str::to_owned);
+    let agent = format!(
+        "About this calendar event (haste event id {}, `haste event list`):\n\n{markdown}",
+        e.id
+    );
+    ItemTexts {
+        line,
+        markdown,
+        notes,
+        agent,
+    }
 }
 
 #[cfg(test)]

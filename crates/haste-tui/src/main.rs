@@ -679,6 +679,7 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             | Effect::CopyText { .. }
             | Effect::CopyThread { .. }
             | Effect::AskAgent { .. }
+            | Effect::AskAgentText { .. }
             | Effect::OpenAndReply { .. }
     );
     match effect {
@@ -875,6 +876,11 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             }
             None => app.status = "the thread could not be read".into(),
         },
+        Effect::AskAgentText { text } => {
+            app.agent_input = Some(text);
+            app.view = haste_tui::app::View::Claude;
+            app.status = "typed into the agent's input: add your question and press Enter".into();
+        }
         Effect::CopyText { text } => {
             app.status = match copy_to_clipboard(&text) {
                 Ok(()) => format!("copied {} characters", text.chars().count()),

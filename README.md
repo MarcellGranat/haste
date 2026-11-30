@@ -722,7 +722,7 @@ On a thread (Today, or inside a channel), only you can use these keys:
 | `p` | toggle priority (`★`, sorted first); `P` makes the sender a priority sender |
 | `s` | snooze with a popup: In 3 hours, Tomorrow morning, Next Monday, or type `3h`, `2d`, `1w` |
 | `n` | a new message: pick the channel. Mail: type to find people you wrote to (a full address works too), `Enter` adds, an empty `Enter` goes on to the subject and the text (`Ctrl-S` keeps a draft, `Ctrl-Enter` sends after a question); several recipients are allowed for Gmail. A chat channel: pick an existing chat and it opens |
-| `c` | copy: the next key picks what. `c` sender + subject, `b` every message as markdown, `l` the last message, `a` types the thread into Claude Code (screen 0) |
+| `c` | copy: the next key picks what. `c` sender + subject, `b` every message as markdown, `l` the last message, `a` types the thread into Claude Code (screen 0). It works on a TODO item or a calendar event too: `c` the title and time, `b` everything, `l` the notes or description |
 | `t` | turn the thread into a TODO. One key picks when: `Enter` the suggestion (a `YYYY-MM-DD` date in the subject at 09:00, otherwise tomorrow morning), `m` tomorrow morning, `w` next week, `l` in three hours, `n` no date, `c` type a date. The reminder is created at once: only agents' actions wait for approval |
 | `x` | mute: the sender goes into `.haste_ignore` and the thread leaves Today and Channels (see below) |
 | `f` | next preset filter |

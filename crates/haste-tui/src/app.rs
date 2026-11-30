@@ -398,6 +398,10 @@ pub enum Effect {
         attachments: Vec<std::path::PathBuf>,
         then: AfterSave,
     },
+    /// `c` then `a` on a TODO item or an event: type this text into Claude Code's input.
+    AskAgentText {
+        text: String,
+    },
     /// `c` then `a`: type this thread into Claude Code's input (screen 0).
     AskAgent {
         thread_id: String,
@@ -645,6 +649,12 @@ pub enum Row {
         collapsed: bool,
     },
     Blocked(usize),
+}
+
+/// What the copy keys work on.
+enum CopyTarget {
+    Thread(String),
+    Item(crate::copy::ItemTexts),
 }
 
 pub struct App {
@@ -1860,24 +1870,61 @@ impl App {
         }
     }
 
-    /// The key after `c`: what to copy from the thread under the cursor, or from the open one.
+    /// What `c` copies from: the open thread, the thread under the cursor, or the TODO item or
+    /// calendar event under it.
+    fn copy_target(&self) -> Option<CopyTarget> {
+        if let (Mode::Read, Some(r)) = (&self.mode, &self.reader) {
+            return Some(CopyTarget::Thread(r.view.thread.id.clone()));
+        }
+        let off = self.tz_offset;
+        if self.view == View::Calendar {
+            return match self.agenda().get(self.calendar_selected)? {
+                AgendaItem::Event(e) => Some(CopyTarget::Item(crate::copy::event_texts(e, off))),
+                AgendaItem::Task { reminder, .. } => {
+                    Some(CopyTarget::Item(crate::copy::todo_texts(reminder, off)))
+                }
+            };
+        }
+        if self.on_todos() {
+            return self
+                .todo_under_cursor()
+                .map(|t| CopyTarget::Item(crate::copy::todo_texts(t, off)));
+        }
+        self.selected_thread()
+            .map(|t| CopyTarget::Thread(t.thread.id.clone()))
+    }
+
+    /// The key after `c`: what to copy from the thread, TODO item or event under the cursor, or to
+    /// hand to the agent.
     fn key_copy(&mut self, key: Key) -> Option<Effect> {
         use crate::copy::CopyWhat;
-        let thread_id = match (&self.mode, &self.reader) {
-            (Mode::Read, Some(r)) => Some(r.view.thread.id.clone()),
-            _ => self.selected_thread().map(|t| t.thread.id.clone()),
-        }?;
-        let what = match key {
-            Key::Char('c') => CopyWhat::SenderAndSubject,
-            Key::Char('b') => CopyWhat::AllMessages,
-            Key::Char('l') => CopyWhat::LastMessage,
-            Key::Char('a') => return Some(Effect::AskAgent { thread_id }),
-            _ => {
-                self.status = "copy cancelled".into();
-                return None;
-            }
+        let Some(target) = self.copy_target() else {
+            self.status = "nothing here to copy".into();
+            return None;
         };
-        Some(Effect::CopyThread { thread_id, what })
+        if !matches!(key, Key::Char('c' | 'b' | 'l' | 'a')) {
+            self.status = "copy cancelled".into();
+            return None;
+        }
+        match target {
+            CopyTarget::Thread(thread_id) => {
+                let what = match key {
+                    Key::Char('c') => CopyWhat::SenderAndSubject,
+                    Key::Char('b') => CopyWhat::AllMessages,
+                    Key::Char('l') => CopyWhat::LastMessage,
+                    _ => return Some(Effect::AskAgent { thread_id }),
+                };
+                Some(Effect::CopyThread { thread_id, what })
+            }
+            CopyTarget::Item(texts) => Some(match key {
+                Key::Char('c') => Effect::CopyText { text: texts.line },
+                Key::Char('b') => Effect::CopyText {
+                    text: texts.markdown,
+                },
+                Key::Char('l') => Effect::CopyText { text: texts.notes },
+                _ => Effect::AskAgentText { text: texts.agent },
+            }),
+        }
     }
 
     fn key_normal(&mut self, key: Key) -> Option<Effect> {
@@ -2016,7 +2063,9 @@ impl App {
             Key::Char('n') if thread_view => self.start_new_message(),
             // copy: the next key says what (c sender + subject, b all messages, l the last one,
             // a hand it to the agent)
-            Key::Char('c') if thread_view => self.copy_pending = true,
+            Key::Char('c') if thread_view || self.on_todos() || self.view == View::Calendar => {
+                self.copy_pending = true;
+            }
             Key::Char('l') if thread_view => return self.start_labels(),
             Key::Char('f') if matches!(self.view, View::Today | View::Channels) => {
                 self.cycle_filter();
@@ -5901,6 +5950,51 @@ mod tests {
             ("gmail", "a@x.com", "Lunch", "Friday?")
         );
         assert_eq!(then, AfterSave::Draft);
+    }
+
+    #[test]
+    fn the_copy_keys_also_work_on_a_todo_item_and_a_calendar_event() {
+        let now = haste_core::time::now_secs();
+        let mut app = App::new();
+        app.set_reminder_list(vec![reminder_view("r1", Some(now + 3_600))]);
+        app.today_focus = TodayFocus::Todo;
+        app.handle_key(Key::Char('c'));
+        assert!(app.copy_pending);
+        let Some(Effect::CopyText { text }) = app.handle_key(Key::Char('c')) else {
+            panic!("expected CopyText");
+        };
+        assert!(text.starts_with("task r1 — due "), "{text}");
+        app.handle_key(Key::Char('c'));
+        let Some(Effect::CopyText { text }) = app.handle_key(Key::Char('b')) else {
+            panic!("expected CopyText");
+        };
+        assert!(
+            text.starts_with("# task r1") && text.contains("- List: L"),
+            "{text}"
+        );
+        app.handle_key(Key::Char('c'));
+        let Some(Effect::AskAgentText { text }) = app.handle_key(Key::Char('a')) else {
+            panic!("expected AskAgentText");
+        };
+        assert!(text.contains("haste reminder id r1"), "{text}");
+
+        // an event on the calendar
+        pin_week(&mut app, on_a_weekday(now, 3_600));
+        app.set_events(vec![event_view("e1", on_a_weekday(now, 3_600), 60, false)]);
+        press(&mut app, "3");
+        app.handle_key(Key::Char('c'));
+        let Some(Effect::CopyText { text }) = app.handle_key(Key::Char('c')) else {
+            panic!("expected CopyText");
+        };
+        assert!(text.starts_with("event-e1 — "), "{text}");
+        app.handle_key(Key::Char('c'));
+        let Some(Effect::AskAgentText { text }) = app.handle_key(Key::Char('a')) else {
+            panic!("expected AskAgentText");
+        };
+        assert!(
+            text.contains("haste event id e1") && text.contains("- Calendar: Work"),
+            "{text}"
+        );
     }
 
     #[test]

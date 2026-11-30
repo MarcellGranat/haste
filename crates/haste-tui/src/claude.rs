@@ -30,7 +30,7 @@ const READ_CHUNK: usize = 8192;
 /// Google Calendar. Editing a reminder or an event (`haste reminder complete`, `haste event
 /// update`), other commands, file edits (except in `cases/`, the agent's own area) and anything
 /// outside the work folder ask first.
-const ALLOWED_TOOLS: [&str; 19] = [
+const ALLOWED_TOOLS: [&str; 18] = [
     "Bash(haste thread:*)",
     "Bash(haste reminder list:*)",
     "Bash(haste event list:*)",
@@ -40,7 +40,6 @@ const ALLOWED_TOOLS: [&str; 19] = [
     "WebSearch",
     "WebFetch",
     "Edit(cases/**)",
-    "Write(cases/**)",
     "mcp__claude_ai_Gmail__search_threads",
     "mcp__claude_ai_Gmail__get_thread",
     "mcp__claude_ai_Gmail__get_message",
@@ -54,7 +53,7 @@ const ALLOWED_TOOLS: [&str; 19] = [
 /// Never usable here, not even after asking: everything in the connected Gmail and Google
 /// Calendar that sends or writes (drafts are made with `haste draft` so they reach the Outbox),
 /// and the browser.
-const DENIED_TOOLS: [&str; 36] = [
+const DENIED_TOOLS: [&str; 35] = [
     "mcp__claude_ai_Gmail__send_message",
     "mcp__claude_ai_Gmail__reply",
     "mcp__claude_ai_Gmail__forward",
@@ -88,10 +87,9 @@ const DENIED_TOOLS: [&str; 36] = [
     "mcp__claude_ai_Google_Calendar__suggest_time",
     "mcp__claude-in-chrome",
     "mcp__claude_ai_Todoist",
-    // the personal-data values: not to read, list, search or change
+    // the personal-data values: not to read, list, search or change (Edit covers Write too)
     "Read(secrets/**)",
     "Edit(secrets/**)",
-    "Write(secrets/**)",
 ];
 /// What the `claude` agent may ask haste for. Editing a reminder or an event is granted but not
 /// pre-approved in Claude Code, so the panel asks the user first.
@@ -532,8 +530,9 @@ mod tests {
     #[test]
     fn cases_are_the_agents_to_write_and_the_secrets_are_closed() {
         let (_, args) = launch(&ClaudeSettings::default());
-        assert!(args[5].contains("Edit(cases/**)") && args[5].contains("Write(cases/**)"));
-        for want in ["Read(secrets/**)", "Edit(secrets/**)", "Write(secrets/**)"] {
+        // an Edit rule covers every tool that changes files, Write included
+        assert!(args[5].contains("Edit(cases/**)") && !args[5].contains("Write("));
+        for want in ["Read(secrets/**)", "Edit(secrets/**)"] {
             assert!(args[7].contains(want), "{want}");
         }
         // the people and the rules still ask before they are edited

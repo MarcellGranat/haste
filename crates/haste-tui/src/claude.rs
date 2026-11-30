@@ -28,8 +28,9 @@ const READ_CHUNK: usize = 8192;
 /// Allowed without asking: read threads, reminders and events from haste, create a draft, an
 /// event or a task, look things up on the web, and (only when haste has nothing) read Gmail and
 /// Google Calendar. Editing a reminder or an event (`haste reminder complete`, `haste event
-/// update`), other commands, file edits and anything outside the work folder ask first.
-const ALLOWED_TOOLS: [&str; 17] = [
+/// update`), other commands, file edits (except in `cases/`, the agent's own area) and anything
+/// outside the work folder ask first.
+const ALLOWED_TOOLS: [&str; 19] = [
     "Bash(haste thread:*)",
     "Bash(haste reminder list:*)",
     "Bash(haste event list:*)",
@@ -38,6 +39,8 @@ const ALLOWED_TOOLS: [&str; 17] = [
     "Bash(haste event create:*)",
     "WebSearch",
     "WebFetch",
+    "Edit(cases/**)",
+    "Write(cases/**)",
     "mcp__claude_ai_Gmail__search_threads",
     "mcp__claude_ai_Gmail__get_thread",
     "mcp__claude_ai_Gmail__get_message",
@@ -51,7 +54,7 @@ const ALLOWED_TOOLS: [&str; 17] = [
 /// Never usable here, not even after asking: everything in the connected Gmail and Google
 /// Calendar that sends or writes (drafts are made with `haste draft` so they reach the Outbox),
 /// and the browser.
-const DENIED_TOOLS: [&str; 33] = [
+const DENIED_TOOLS: [&str; 36] = [
     "mcp__claude_ai_Gmail__send_message",
     "mcp__claude_ai_Gmail__reply",
     "mcp__claude_ai_Gmail__forward",
@@ -85,6 +88,10 @@ const DENIED_TOOLS: [&str; 33] = [
     "mcp__claude_ai_Google_Calendar__suggest_time",
     "mcp__claude-in-chrome",
     "mcp__claude_ai_Todoist",
+    // the personal-data values: not to read, list, search or change
+    "Read(secrets/**)",
+    "Edit(secrets/**)",
+    "Write(secrets/**)",
 ];
 /// What the `claude` agent may ask haste for. Editing a reminder or an event is granted but not
 /// pre-approved in Claude Code, so the panel asks the user first.
@@ -107,27 +114,6 @@ const PRIVACY_ENV: [&str; 3] = [
     "DISABLE_ERROR_REPORTING",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
 ];
-/// The file Claude Code reads on start, written once into the work folder.
-const INIT_FILE: &str = "CLAUDE.md";
-const INIT_TEXT: &str = "\
-# haste agent
-
-You run inside haste's Claude panel. This folder is your workspace.
-
-- Files you download from an email (attachments) and anything you edit or create go into THIS
-  folder, never anywhere else. Ask before touching a path outside it.
-- Look in haste FIRST: `haste thread list|show` (mail and chats), `haste reminder list`,
-  `haste event list`. Only if the answer is not in haste, read Gmail or Google Calendar through the
-  connected tools (read-only).
-- Create a draft with `haste draft`: it appears in haste's Outbox (and in Gmail) at once, and the
-  user sends or deletes it. Create a to-do item with `haste reminder create` and a calendar event
-  with `haste event create`: both are created at once.
-- Ask the user before editing a reminder (`haste reminder complete`) or an event
-  (`haste event update`).
-- You cannot send mail or messages, and you must not try. A draft is the most you can do.
-- Web search and web fetch are allowed.
-";
-
 /// The terminal state the drawing code reads.
 #[derive(Clone)]
 pub struct Screen {
@@ -284,17 +270,13 @@ pub fn ensure_agent(client: &crate::client::Client, base: &Path) -> io::Result<(
     std::fs::write(marker, wanted)
 }
 
-/// Makes sure the work folder exists and holds the init file Claude Code starts from.
+/// Makes sure the work folder is an Obsidian vault with the agent's instructions (see
+/// [`crate::vault`]); nothing that exists is changed.
 ///
 /// # Errors
-/// The folder or the file cannot be written.
+/// The folder or a file cannot be created.
 pub fn prepare(workdir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(workdir)?;
-    let init = workdir.join(INIT_FILE);
-    if !init.exists() {
-        std::fs::write(init, INIT_TEXT)?;
-    }
-    Ok(())
+    crate::vault::ensure(workdir)
 }
 
 /// The command line: the program, the cheap model, manual mode and the commands allowed in advance.
@@ -534,7 +516,7 @@ mod tests {
         ] {
             assert!(allowed.contains(want), "{want}");
         }
-        assert!(!allowed.contains("send") && !allowed.contains("Edit"));
+        assert!(!allowed.contains("send") && !allowed.contains("Edit(people"));
     }
 
     #[test]
@@ -548,19 +530,14 @@ mod tests {
     }
 
     #[test]
-    fn the_work_folder_gets_an_init_file_once() {
-        let dir = std::env::temp_dir().join(format!("haste-claude-{}", std::process::id()));
-        prepare(&dir).unwrap();
-        assert!(std::fs::read_to_string(dir.join("CLAUDE.md"))
-            .unwrap()
-            .contains("attachments"));
-        std::fs::write(dir.join("CLAUDE.md"), "mine").unwrap();
-        prepare(&dir).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
-            "mine"
-        );
-        std::fs::remove_dir_all(dir).unwrap();
+    fn cases_are_the_agents_to_write_and_the_secrets_are_closed() {
+        let (_, args) = launch(&ClaudeSettings::default());
+        assert!(args[5].contains("Edit(cases/**)") && args[5].contains("Write(cases/**)"));
+        for want in ["Read(secrets/**)", "Edit(secrets/**)", "Write(secrets/**)"] {
+            assert!(args[7].contains(want), "{want}");
+        }
+        // the people and the rules still ask before they are edited
+        assert!(!args[5].contains("people") && !args[5].contains("Edit,"));
     }
 
     #[test]

@@ -1,0 +1,52 @@
+filters:
+  and:
+    - file.inFolder("people")
+    - 'file.ext == "md"'
+
+formulas:
+  emoji_rule: 'if(connection == "family" || connection == "friend", "emojis", if(connection == "work", "no emoji", if(connection == "badminton", "limited", if(connection == "school", "none yet", ""))))'
+
+properties:
+  note.connection:
+    displayName: Connection
+  note.sub:
+    displayName: Sub
+  note.language:
+    displayName: Language
+  formula.emoji_rule:
+    displayName: Emojis
+
+views:
+  - type: table
+    name: "People"
+    order:
+      - file.name
+      - connection
+      - sub
+      - formula.emoji_rule
+      - language
+    sort:
+      - property: file.name
+        direction: ASC
+
+  - type: table
+    name: "By connection"
+    groupBy:
+      property: connection
+      direction: ASC
+    order:
+      - file.name
+      - sub
+      - formula.emoji_rule
+    sort:
+      - property: file.name
+        direction: ASC
+
+  - type: cards
+    name: "Family"
+    filters:
+      and:
+        - 'connection == "family"'
+    order:
+      - file.name
+      - sub

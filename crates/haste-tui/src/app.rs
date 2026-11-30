@@ -2041,7 +2041,6 @@ impl App {
             Key::Char('s') if self.on_todos() => self.start_todo_snooze(),
             Key::Char('t') if thread_view => return self.start_remind_ai(),
             Key::Char('r') if thread_view => return self.start_reply(),
-            Key::Char('0') => self.jump(false),
             Key::Char('u') if self.view == View::Channels && !self.channel_inner => {
                 return self.refresh_selected();
             }
@@ -2720,9 +2719,7 @@ impl App {
             Key::Char('b') if reader.blocked => {
                 return Some(Effect::Unblock { thread_id });
             }
-            Key::Char('g' | '0') => {
-                reader.selected = crate::chat::batch_end(&reader.messages, first)
-            }
+            Key::Char('g') => reader.selected = crate::chat::batch_end(&reader.messages, first),
             Key::Char('G') => reader.selected = last,
             Key::Ctrl(c @ ('d' | 'u')) => {
                 let down = c == 'd';

@@ -726,7 +726,7 @@ On a thread (Today, or inside a channel), only you can use these keys:
 | `t` | turn the thread into a TODO. One key picks when: `Enter` the suggestion (a `YYYY-MM-DD` date in the subject at 09:00, otherwise tomorrow morning), `m` tomorrow morning, `w` next week, `l` in three hours, `n` no date, `c` type a date. The reminder is created at once: only agents' actions wait for approval |
 | `x` | mute: the sender goes into `.haste_ignore` and the thread leaves Today and Channels (see below) |
 | `f` | next preset filter |
-| `j` `k` `G` `0` | move, bottom, top |
+| `j` `k` `G` | move, bottom (`0` now opens the Claude screen; `g` is the top in an open thread) |
 
 **The reply box** works like a prompt. `Enter` sends after a question (`y` sends; `n` or any other key goes back to the
 text), `Ctrl-j` or `Alt-Enter` starts a new line, `Ctrl-a` / `Ctrl-e` go to the start and end of the

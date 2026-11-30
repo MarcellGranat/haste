@@ -1,0 +1,10 @@
+{
+  "file-explorer": true,
+  "global-search": true,
+  "properties": true,
+  "bases": true,
+  "templates": true,
+  "backlink": true,
+  "outline": true,
+  "tag-pane": true
+}

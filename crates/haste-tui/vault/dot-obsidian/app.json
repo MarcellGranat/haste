@@ -1,0 +1,6 @@
+{
+  "userIgnoreFilters": ["secrets/"],
+  "newFileLocation": "folder",
+  "newFileFolderPath": "cases",
+  "alwaysUpdateLinks": true
+}

@@ -25,3 +25,4 @@ pub mod smartdate;
 pub mod statusline;
 pub mod theme;
 pub mod ui;
+pub mod vault;

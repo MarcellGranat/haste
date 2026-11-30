@@ -23,16 +23,76 @@ pub const PROGRAM: &str = "claude";
 const SCROLLBACK: usize = 2000;
 /// What the reader thread takes from the pseudo-terminal at once.
 const READ_CHUNK: usize = 8192;
-/// Allowed without asking: read mail, create a draft, an event or a task (each lands as a
-/// proposal in the Outbox, nothing is sent) and look things up on the web. Everything else
-/// (editing files, other commands, anything outside the work folder) asks first.
-const ALLOWED_TOOLS: [&str; 6] = [
+/// Allowed without asking: read threads, reminders and events from haste, create a draft, an
+/// event or a task, look things up on the web, and (only when haste has nothing) read Gmail and
+/// Google Calendar. Editing a reminder or an event (`haste reminder complete`, `haste event
+/// update`), other commands, file edits and anything outside the work folder ask first.
+const ALLOWED_TOOLS: [&str; 17] = [
     "Bash(haste thread:*)",
+    "Bash(haste reminder list:*)",
+    "Bash(haste event list:*)",
     "Bash(haste draft:*)",
     "Bash(haste reminder create:*)",
     "Bash(haste event create:*)",
     "WebSearch",
     "WebFetch",
+    "mcp__claude_ai_Gmail__search_threads",
+    "mcp__claude_ai_Gmail__get_thread",
+    "mcp__claude_ai_Gmail__get_message",
+    "mcp__claude_ai_Gmail__list_labels",
+    "mcp__claude_ai_Gmail__download_gmail_attachment",
+    "mcp__claude_ai_Google_Calendar__list_calendars",
+    "mcp__claude_ai_Google_Calendar__list_events",
+    "mcp__claude_ai_Google_Calendar__get_event",
+    "mcp__claude_ai_Google_Calendar__search_events",
+];
+/// Never usable here, not even after asking: everything in the connected Gmail and Google
+/// Calendar that sends or writes (drafts are made with `haste draft` so they reach the Outbox),
+/// and the browser.
+const DENIED_TOOLS: [&str; 33] = [
+    "mcp__claude_ai_Gmail__send_message",
+    "mcp__claude_ai_Gmail__reply",
+    "mcp__claude_ai_Gmail__forward",
+    "mcp__claude_ai_Gmail__create_draft",
+    "mcp__claude_ai_Gmail__update_draft",
+    "mcp__claude_ai_Gmail__delete_draft",
+    "mcp__claude_ai_Gmail__get_draft",
+    "mcp__claude_ai_Gmail__list_drafts",
+    "mcp__claude_ai_Gmail__create_label",
+    "mcp__claude_ai_Gmail__update_label",
+    "mcp__claude_ai_Gmail__delete_label",
+    "mcp__claude_ai_Gmail__label_message",
+    "mcp__claude_ai_Gmail__label_thread",
+    "mcp__claude_ai_Gmail__unlabel_message",
+    "mcp__claude_ai_Gmail__unlabel_thread",
+    "mcp__claude_ai_Gmail__update_message_labels",
+    "mcp__claude_ai_Gmail__apply_sensitive_message_label",
+    "mcp__claude_ai_Gmail__apply_sensitive_thread_label",
+    "mcp__claude_ai_Gmail__mark_message_spam",
+    "mcp__claude_ai_Gmail__mark_thread_spam",
+    "mcp__claude_ai_Gmail__unmark_message_spam",
+    "mcp__claude_ai_Gmail__unmark_thread_spam",
+    "mcp__claude_ai_Gmail__trash_message",
+    "mcp__claude_ai_Gmail__trash_thread",
+    "mcp__claude_ai_Gmail__untrash_message",
+    "mcp__claude_ai_Gmail__untrash_thread",
+    "mcp__claude_ai_Google_Calendar__create_event",
+    "mcp__claude_ai_Google_Calendar__update_event",
+    "mcp__claude_ai_Google_Calendar__delete_event",
+    "mcp__claude_ai_Google_Calendar__respond_to_event",
+    "mcp__claude_ai_Google_Calendar__suggest_time",
+    "mcp__claude-in-chrome",
+    "mcp__claude_ai_Todoist",
+];
+/// What the `claude` agent may ask haste for. Editing a reminder or an event is granted but not
+/// pre-approved in Claude Code, so the panel asks the user first.
+pub const AGENT_ACTIONS: [&str; 6] = [
+    "read",
+    "draft",
+    "reminder.create",
+    "calendar.create",
+    "reminder.complete",
+    "calendar.update",
 ];
 /// The agent the panel runs as: its token is `<haste home>/tokens/claude`.
 pub const AGENT_ID: &str = "claude";
@@ -54,10 +114,14 @@ You run inside haste's Claude panel. This folder is your workspace.
 
 - Files you download from an email (attachments) and anything you edit or create go into THIS
   folder, never anywhere else. Ask before touching a path outside it.
-- Read mail with `haste thread list` and `haste thread show`.
+- Look in haste FIRST: `haste thread list|show` (mail and chats), `haste reminder list`,
+  `haste event list`. Only if the answer is not in haste, read Gmail or Google Calendar through the
+  connected tools (read-only).
 - Create a draft with `haste draft`: it appears in haste's Outbox (and in Gmail) at once, and the
-  user sends or deletes it. A calendar event (`haste event create`) and a to-do item
-  (`haste reminder create`) are created at once too. Nothing waits for approval.
+  user sends or deletes it. Create a to-do item with `haste reminder create` and a calendar event
+  with `haste event create`: both are created at once.
+- Ask the user before editing a reminder (`haste reminder complete`) or an event
+  (`haste event update`).
 - You cannot send mail or messages, and you must not try. A draft is the most you can do.
 - Web search and web fetch are allowed.
 ";
@@ -178,6 +242,45 @@ pub fn agent_env() -> Vec<(String, String)> {
     env
 }
 
+/// Makes sure the `claude` agent is registered with [`AGENT_ACTIONS`] and its token is on disk:
+/// registers it when the token file is missing or the rights changed since it was written.
+///
+/// # Errors
+/// The daemon refused, or the token could not be written.
+pub fn ensure_agent(client: &crate::client::Client, base: &Path) -> io::Result<()> {
+    use haste_proto::{RequestBody, Response};
+    let token = token_path(base);
+    let marker = token.with_extension("actions");
+    let wanted = AGENT_ACTIONS.join(",");
+    if token.exists() && std::fs::read_to_string(&marker).is_ok_and(|m| m.trim() == wanted) {
+        return Ok(());
+    }
+    let answer = client
+        .call(RequestBody::RegisterPrincipal {
+            principal_id: AGENT_ID.to_string(),
+            kind: haste_core::policy::PrincipalKind::Agent,
+            allowed_actions: AGENT_ACTIONS.iter().map(|a| (*a).to_string()).collect(),
+        })
+        .map_err(io::Error::other)?;
+    let Response::Registered { token: secret, .. } = answer else {
+        return Err(io::Error::other("the daemon did not register the agent"));
+    };
+    if let Some(dir) = token.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&token)?;
+        file.write_all(secret.as_bytes())?;
+    }
+    std::fs::write(marker, wanted)
+}
+
 /// Makes sure the work folder exists and holds the init file Claude Code starts from.
 ///
 /// # Errors
@@ -202,6 +305,8 @@ pub fn launch(settings: &ClaudeSettings) -> (String, Vec<String>) {
         settings.permission_mode.clone(),
         "--allowedTools".to_string(),
         ALLOWED_TOOLS.join(","),
+        "--disallowedTools".to_string(),
+        DENIED_TOOLS.join(","),
     ];
     (program, args)
 }
@@ -384,9 +489,25 @@ mod tests {
             &args[..4],
             ["--model", "haiku", "--permission-mode", "default"]
         );
+        assert_eq!(args[6], "--disallowedTools");
+        let denied = &args[7];
+        for want in [
+            "Gmail__send_message",
+            "Gmail__create_draft",
+            "Calendar__create_event",
+            "claude-in-chrome",
+        ] {
+            assert!(denied.contains(want), "{want}");
+        }
         let allowed = &args[5];
+        // editing a reminder or an event is not pre-approved: Claude Code asks
+        assert!(!allowed.contains("reminder complete") && !allowed.contains("event update"));
         for want in [
             "haste thread",
+            "haste reminder list",
+            "haste event list",
+            "Gmail__search_threads",
+            "Calendar__list_events",
             "haste draft",
             "haste reminder create",
             "haste event create",

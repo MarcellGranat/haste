@@ -1700,13 +1700,9 @@ fn main() -> io::Result<()> {
                     panel.resize(rows, cols);
                 } else {
                     let (program, args) = haste_tui::claude::launch(&app.settings.claude);
-                    let token = haste_tui::claude::token_path(&base_dir());
-                    if !token.exists() {
-                        // never start it with other rights than the agent's own
-                        app.status = format!(
-                            "no agent token at {}: haste agent register claude --allow read --allow draft --allow reminder.create --allow calendar.create --write-token",
-                            token.display()
-                        );
+                    // never start it with other rights than the agent's own
+                    if let Err(e) = haste_tui::claude::ensure_agent(&client, &base_dir()) {
+                        app.status = format!("cannot set up the claude agent: {e}");
                         app.view = haste_tui::app::View::Today;
                         continue;
                     }

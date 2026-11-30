@@ -262,6 +262,26 @@ async fn read_draft_and_note_append_end_to_end() {
 }
 
 #[tokio::test]
+async fn registering_an_agent_again_changes_its_rights_and_replaces_its_token() {
+    let h = boot().await;
+    let thread = h.seed_thread();
+    let old = h.register("agent-a", &["read"]).await;
+    let new = h.register("agent-a", &["read", "draft"]).await;
+    assert_ne!(old, new);
+    // the old token stops working at once
+    assert_eq!(
+        code(&h.call(&old, draft(&thread, "k")).await),
+        Some(ErrorCode::Unauthenticated)
+    );
+    // the new one carries the new rights
+    assert!(matches!(
+        h.call(&new, draft(&thread, "k")).await,
+        Response::Proposal { .. }
+    ));
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test]
 async fn forged_send_is_denied_and_audited() {
     let h = boot().await;
     let agent = h.register("agent-a", &AGENT_ACTIONS).await;

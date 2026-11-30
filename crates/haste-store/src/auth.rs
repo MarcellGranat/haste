@@ -32,7 +32,8 @@ impl Store {
     /// Register a principal and return its token. The token is never retrievable again.
     ///
     /// # Errors
-    /// Validation error if the principal already exists.
+    /// Validation error if the principal is the human (or becomes one). Registering an agent or
+    /// machine again updates its rights and replaces its token.
     pub fn register_principal(
         &self,
         principal_id: &str,
@@ -49,14 +50,28 @@ impl Store {
                 [&id],
                 |r| r.get(0),
             )?;
-            if exists {
-                return Err(StoreError::Validation(format!("principal {id} already exists")));
-            }
             let now = now_secs();
+            if exists {
+                // an agent or machine is registered again: new rights, the old token stops working
+                let human = tx.query_row(
+                    "SELECT kind = 'human' FROM principals WHERE id = ?1",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )?;
+                if human || kind == PrincipalKind::Human {
+                    return Err(StoreError::Validation(format!("principal {id} already exists")));
+                }
+                tx.execute(
+                    "UPDATE principals SET kind = ?2, allowed_actions = ?3 WHERE id = ?1",
+                    params![id, kind.as_str(), allowed_json],
+                )?;
+                tx.execute("UPDATE tokens SET revoked = 1 WHERE principal_id = ?1", [&id])?;
+            } else {
             tx.execute(
                 "INSERT INTO principals (id, kind, allowed_actions, created_at) VALUES (?1,?2,?3,?4)",
                 params![id, kind.as_str(), allowed_json, now],
             )?;
+            }
             let issued = issue_token();
             tx.execute(
                 "INSERT INTO tokens (token_id, principal_id, salt, hash, created_at) VALUES (?1,?2,?3,?4,?5)",

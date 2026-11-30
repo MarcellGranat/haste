@@ -95,6 +95,25 @@ fn plain_text(part: &ApiPart) -> Option<String> {
     })
 }
 
+/// The readable text of a message and the display name in its `From` header, for reading the
+/// newest sent mail (`haste-gmail-sent`).
+#[must_use]
+pub fn message_text(message: &ApiMessage) -> (Option<String>, String) {
+    let payload = message.payload.clone().unwrap_or_default();
+    let from = header(&payload, "From").map(|h| {
+        h.split('<')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"')
+            .to_owned()
+    });
+    (
+        from.filter(|n| !n.is_empty()),
+        plain_text(&payload).unwrap_or_default(),
+    )
+}
+
 /// What a draft says: every `To` address (joined by commas), the subject, the plain-text body,
 /// and whether haste may take it over (a `text/plain` part and no attachment).
 #[must_use]

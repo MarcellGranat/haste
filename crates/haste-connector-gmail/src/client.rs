@@ -297,6 +297,55 @@ impl GmailClient {
         .await
     }
 
+    /// The ids of the newest messages that match a Gmail search (`messages.list`), at most `max`.
+    ///
+    /// # Errors
+    /// Classified [`ConnectorError`].
+    pub async fn list_message_ids(
+        &self,
+        query: &str,
+        max: usize,
+    ) -> Result<Vec<String>, ConnectorError> {
+        #[derive(Default, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            #[serde(default)]
+            messages: Vec<DraftRef>,
+            next_page_token: Option<String>,
+        }
+        let mut ids = Vec::new();
+        let mut token: Option<String> = None;
+        while ids.len() < max {
+            let mut q = vec![("q", query.to_owned()), ("maxResults", "100".to_owned())];
+            if let Some(t) = &token {
+                q.push(("pageToken", t.clone()));
+            }
+            let Some(page): Option<Page> = self.get("/gmail/v1/users/me/messages", &q).await?
+            else {
+                break;
+            };
+            ids.extend(page.messages.into_iter().map(|m| m.id));
+            match page.next_page_token {
+                Some(t) => token = Some(t),
+                None => break,
+            }
+        }
+        ids.truncate(max);
+        Ok(ids)
+    }
+
+    /// One message in full (`messages.get`); `None` when it no longer exists.
+    ///
+    /// # Errors
+    /// Classified [`ConnectorError`].
+    pub async fn get_message(&self, id: &str) -> Result<Option<ApiMessage>, ConnectorError> {
+        self.get(
+            &format!("/gmail/v1/users/me/messages/{id}"),
+            &[("format", "full".to_owned())],
+        )
+        .await
+    }
+
     /// One attachment's bytes (`messages.attachments.get`), refused above `max` bytes.
     ///
     /// # Errors

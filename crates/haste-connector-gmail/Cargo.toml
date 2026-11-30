@@ -10,6 +10,10 @@ path = "src/lib.rs"
 name = "haste-gmail-auth"
 path = "src/bin/haste-gmail-auth.rs"
 
+[[bin]]
+name = "haste-gmail-sent"
+path = "src/bin/haste-gmail-sent.rs"
+
 [dependencies]
 haste-core.workspace = true
 haste-google-oauth.workspace = true

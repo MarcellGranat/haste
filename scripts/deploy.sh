@@ -9,7 +9,7 @@
 # privacy identity: a Reminders permission granted to Terminal does not reach a launchd job.
 # ~/.cargo/bin/hasted is a symlink to the bundle's executable, so the launchd job is unchanged.
 #
-# Usage: scripts/deploy.sh [hasted] [tui] [cli] [helpers] [reminders]   (default: all but reminders)
+# Usage: scripts/deploy.sh [hasted] [tui] [cli] [helpers] [sent] [reminders]   (default: all but reminders)
 # Env:   HASTE_SIGN_IDENTITY  certificate hash to sign with (default: the first Apple Development
 #                             identity found by `security find-identity`)
 set -euo pipefail
@@ -68,8 +68,13 @@ for t in "${targets[@]}"; do
         cargo install --path crates/haste-connector-gcal --locked
         cargo install --path crates/haste-connector-beeper --locked
         cargo install --path crates/haste-connector-icloud --locked
-        sign haste-gmail-auth haste-gcal-auth haste-beeper-auth haste-icloud-auth \
-            haste-icloud-diag
+        sign haste-gmail-auth haste-gmail-sent haste-gcal-auth haste-beeper-auth \
+            haste-icloud-auth haste-icloud-diag
+        ;;
+    sent)
+        # reads the newest sent mail for scripts/secrets-from-mail.py; no daemon restart
+        cargo install --path crates/haste-connector-gmail --bin haste-gmail-sent --locked
+        sign haste-gmail-sent
         ;;
     reminders)
         # The Swift EventKit helper; its Reminders permission follows the signature too.
@@ -80,7 +85,7 @@ for t in "${targets[@]}"; do
         signed+=(haste-reminders-helper)
         ;;
     *)
-        echo "unknown target: $t (hasted, tui, cli, helpers, reminders)" >&2
+        echo "unknown target: $t (hasted, tui, cli, helpers, sent, reminders)" >&2
         exit 2
         ;;
     esac

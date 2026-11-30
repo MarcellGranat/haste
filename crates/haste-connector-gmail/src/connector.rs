@@ -148,6 +148,24 @@ impl GmailConnector {
         }
     }
 
+    /// The text of the newest messages in the Sent folder, with the display name of their sender:
+    /// read-only, for filling the user's personal data locally (`haste-gmail-sent`).
+    ///
+    /// # Errors
+    /// Classified [`ConnectorError`].
+    pub async fn sent_texts(
+        &self,
+        max: usize,
+    ) -> Result<Vec<(Option<String>, String)>, ConnectorError> {
+        let mut out = Vec::new();
+        for id in self.client.list_message_ids("in:sent", max).await? {
+            if let Some(message) = self.client.get_message(&id).await? {
+                out.push(crate::mapper::message_text(&message));
+            }
+        }
+        Ok(out)
+    }
+
     /// Run the label probe once after the start: it logs the fixed labels of the newest threads
     /// Gmail lists as Primary, and stores nothing. Off by default; a diagnostic.
     #[must_use]

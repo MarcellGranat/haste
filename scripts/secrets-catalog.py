@@ -5,9 +5,11 @@
 
 The agent reads the catalog (ids, names, descriptions) and never the secrets folder.
 
-    uv run scripts/secrets-catalog.py [haste-home]      (default: ~/haste-home)
+    uv run scripts/secrets-catalog.py [vault] [secrets-folder]
+        defaults: $HASTE_WORKDIR or ~/haste-home, and $HASTE_SECRETS_DIR or <vault>/secrets
 """
 
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +18,7 @@ from typing import Any
 import yaml
 
 DEFAULT_HOME = Path.home() / "haste-home"
-SECRETS = Path("secrets") / "secrets.yaml"
+SECRETS = Path("secrets.yaml")
 CATALOG = Path("secrets-catalog.yaml")
 FIELDS = ("id", "name_hu", "name_en", "description")
 HEADER = (
@@ -47,8 +49,15 @@ def iter_items(raw: list[dict[str, Any]]) -> list[Item]:
 
 
 def main() -> None:
-    home = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else DEFAULT_HOME
-    raw = yaml.safe_load((home / SECRETS).read_text(encoding="utf-8")) or []
+    home = (
+        Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("HASTE_WORKDIR") or DEFAULT_HOME)
+    ).expanduser()
+    secrets = (
+        Path(sys.argv[2])
+        if len(sys.argv) > 2
+        else Path(os.environ.get("HASTE_SECRETS_DIR") or home / "secrets")
+    ).expanduser()
+    raw = yaml.safe_load((secrets / SECRETS).read_text(encoding="utf-8")) or []
     items = iter_items(raw)
     body = yaml.safe_dump(
         [{f: getattr(i, f) for f in FIELDS} for i in items],

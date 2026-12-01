@@ -4,15 +4,17 @@
 # ///
 """haste-secret: fill documents with the user's personal data without showing it to the caller.
 
-The values live in `<home>/secrets/secrets.yaml`. This tool never prints a value. A document holds
-placeholders like `{{secret:name.id_card}}`; `fill` writes a copy with the values into
-`<home>/filled/`, a folder the agent is not allowed to read, and prints only where it went.
+The values live in `<secrets>/secrets.yaml` (by default the `secrets` folder of the notes vault). This tool
+never prints a value. A document holds placeholders like `{{secret:name.id_card}}`; `fill` writes
+a copy with the values into `<secrets>/filled/`, a folder the agent is not allowed to read, and
+prints only where it went.
 
     haste-secret list [PREFIX]     the ids, names and descriptions (and whether a value is set)
     haste-secret check FILE        which placeholders FILE has, and which cannot be filled
     haste-secret fill FILE         write the filled copy into <home>/filled/ and say where
 
-<home> is $HASTE_WORKDIR, or ~/haste-home. Text files and .docx are supported.
+<home> is $HASTE_WORKDIR (the notes vault), <secrets> is $HASTE_SECRETS_DIR, or <home>/secrets.
+Text files and .docx are supported.
 """
 
 import argparse
@@ -28,7 +30,7 @@ from xml.sax.saxutils import escape
 import yaml
 
 DEFAULT_HOME = Path.home() / "haste-home"
-SECRETS = Path("secrets") / "secrets.yaml"
+SECRETS_FILE = "secrets.yaml"
 FILLED = Path("filled")
 PLACEHOLDER = re.compile(r"\{\{secret:([A-Za-z0-9_.]+)\}\}")
 DOCX_PARTS = re.compile(r"^word/(document|header\d*|footer\d*)\.xml$")
@@ -60,8 +62,12 @@ def home_dir() -> Path:
     return Path(os.environ.get("HASTE_WORKDIR") or DEFAULT_HOME).expanduser()
 
 
-def load_items(home: Path) -> dict[str, Item]:
-    raw: list[dict[str, Any]] = yaml.safe_load((home / SECRETS).read_text("utf-8")) or []
+def secrets_dir() -> Path:
+    return Path(os.environ.get("HASTE_SECRETS_DIR") or home_dir() / "secrets").expanduser()
+
+
+def load_items(secrets: Path) -> dict[str, Item]:
+    raw: list[dict[str, Any]] = yaml.safe_load((secrets / SECRETS_FILE).read_text("utf-8")) or []
     items = {
         str(e["id"]): Item(
             id=str(e["id"]),
@@ -147,27 +153,27 @@ def read_document(path: Path) -> str:
         raise SystemExit(f"{path}: not a text file or .docx (PDF forms are not supported)")
 
 
-def target_for(source: Path, home: Path) -> Path:
+def target_for(source: Path, home: Path, secrets: Path) -> Path:
     resolved = source.resolve()
+    if resolved.is_relative_to((secrets / FILLED).resolve()):
+        raise SystemExit("that file is already a filled copy")
     try:
         relative = resolved.relative_to(home.resolve())
     except ValueError:
         relative = Path(resolved.name)
-    if relative.parts and relative.parts[0] == FILLED.name:
-        raise SystemExit("that file is already a filled copy")
-    return home / FILLED / relative
+    return secrets / FILLED / relative
 
 
-def cmd_list(home: Path, prefix: str) -> int:
-    for item in load_items(home).values():
+def cmd_list(secrets: Path, prefix: str) -> int:
+    for item in load_items(secrets).values():
         if item.id.startswith(prefix):
             state = "set" if item.value else "EMPTY"
             print(f"{item.id}\t{item.name_hu} / {item.name_en}\t[{state}]\t{item.description}")
     return 0
 
 
-def cmd_check(home: Path, file: Path) -> int:
-    report = report_for(read_document(file), load_items(home))
+def cmd_check(secrets: Path, file: Path) -> int:
+    report = report_for(read_document(file), load_items(secrets))
     print(f"placeholders: {', '.join(report.found) or 'none'}")
     if report.unknown:
         print(f"unknown ids: {', '.join(report.unknown)}")
@@ -178,8 +184,8 @@ def cmd_check(home: Path, file: Path) -> int:
     return 0 if report.ok else 1
 
 
-def cmd_fill(home: Path, file: Path) -> int:
-    items = load_items(home)
+def cmd_fill(home: Path, secrets: Path, file: Path) -> int:
+    items = load_items(secrets)
     report = report_for(read_document(file), items)
     if not report.ok:
         print("not filled:", file=sys.stderr)
@@ -188,7 +194,7 @@ def cmd_fill(home: Path, file: Path) -> int:
         if report.empty:
             print(f"  no value yet: {', '.join(report.empty)}", file=sys.stderr)
         return 1
-    target = target_for(file, home)
+    target = target_for(file, home, secrets)
     target.parent.mkdir(parents=True, exist_ok=True)
     if file.suffix.lower() == ".docx":
         fill_docx(file, target, items)
@@ -207,12 +213,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("check").add_argument("file", type=Path)
     sub.add_parser("fill").add_argument("file", type=Path)
     args = parser.parse_args(argv)
-    home = home_dir()
+    home, secrets = home_dir(), secrets_dir()
     if args.cmd == "list":
-        return cmd_list(home, args.prefix)
+        return cmd_list(secrets, args.prefix)
     if args.cmd == "check":
-        return cmd_check(home, args.file)
-    return cmd_fill(home, args.file)
+        return cmd_check(secrets, args.file)
+    return cmd_fill(home, secrets, args.file)
 
 
 if __name__ == "__main__":

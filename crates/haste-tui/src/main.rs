@@ -11,6 +11,8 @@ use haste_tui::ui::draw;
 
 const POLL: Duration = Duration::from_millis(200);
 /// How often the screen is drawn again while Claude Code's terminal is open.
+/// A step of the screen that takes longer than this (in milliseconds) is written to the log.
+const SLOW_MS: i64 = 1500;
 const CLAUDE_POLL: Duration = Duration::from_millis(30);
 
 /// Rows of the screen that are not Claude Code's: the header and the two footer lines.
@@ -491,6 +493,85 @@ struct ArchiveDone {
     result: Result<(), String>,
 }
 
+/// A send handed to the background worker.
+struct SendJob {
+    id: String,
+    acknowledge_stale: bool,
+    recipients_digest: String,
+}
+
+/// The worker's answer.
+struct SendDone {
+    id: String,
+    reply: Result<Response, String>,
+}
+
+/// One send, with its log lines. The provider may answer slowly (a chat through Beeper can take
+/// half a minute), so this never runs on the thread that reads the keys.
+fn do_send(client: &Client, job: SendJob) -> SendDone {
+    haste_core::log::info(
+        "tui",
+        "send_requested",
+        &[haste_core::log::id("proposal", &job.id)],
+    );
+    let sent_at = std::time::Instant::now();
+    let reply = client.call(RequestBody::Send {
+        proposal_id: job.id.clone(),
+        acknowledge_stale: job.acknowledge_stale,
+        recipients_digest: job.recipients_digest,
+    });
+    let send_ms = sent_at.elapsed().as_millis().min(1 << 40) as i64;
+    let outcome = match &reply {
+        Ok(Response::Error { .. }) => "refused",
+        Ok(_) => "accepted",
+        Err(_) => "no_answer",
+    };
+    haste_core::log::info(
+        "tui",
+        "send_answered",
+        &[
+            haste_core::log::id("proposal", &job.id),
+            haste_core::log::l("outcome", outcome),
+            haste_core::log::n("send_ms", send_ms),
+        ],
+    );
+    SendDone { id: job.id, reply }
+}
+
+/// Show what a send came to: the status line, and a fresh preview when the recipients changed.
+fn finish_send(app: &mut App, client: &Client, done: SendDone) {
+    let id = done.id;
+    let changed = matches!(&done.reply, Ok(Response::Error { error }) if error.message == "recipients_changed");
+    app.status = match describe(done.reply) {
+        Ok(()) => "sent".into(),
+        Err(_) if changed => {
+            // The recipients differ from what was confirmed: nothing was sent. Reload the
+            // preview so the human sees the new list and decides again.
+            if let Ok(Response::SendPreview { preview }) = client.call(RequestBody::SendPreview {
+                proposal_id: id.clone(),
+            }) {
+                app.show_confirmed_send_preview(&id, preview);
+            }
+            "the recipients changed; nothing was sent, check the new list".into()
+        }
+        Err(e) => e,
+    };
+}
+
+/// Sends go out one at a time in the background, so a slow provider never holds the keys.
+fn send_worker(client: Client) -> (Sender<SendJob>, Receiver<SendDone>) {
+    let (job_tx, job_rx) = channel::<SendJob>();
+    let (done_tx, done_rx) = channel::<SendDone>();
+    std::thread::spawn(move || {
+        while let Ok(job) = job_rx.recv() {
+            if done_tx.send(do_send(&client, job)).is_err() {
+                break;
+            }
+        }
+    });
+    (job_tx, done_rx)
+}
+
 /// Archives run one at a time in the background, so the list stays responsive while a mailbox
 /// is slow, and never as several connections to the same provider at once.
 fn archive_worker(client: Client) -> (Sender<ArchiveJob>, Receiver<ArchiveDone>) {
@@ -667,7 +748,30 @@ fn start_archive(app: &mut App, jobs: &Sender<ArchiveJob>, thread_id: String) {
     }
 }
 
+/// Runs an effect and writes a log line when it kept the screen waiting for long, so a freeze
+/// can be traced to what it waited for (only the kind of effect is logged, never its content).
 fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
+    let label: String = format!("{effect:?}")
+        .chars()
+        .take_while(|c| c.is_alphanumeric())
+        .collect();
+    let started = Instant::now();
+    let quit = run_effect_inner(app, client, effect);
+    let ms = started.elapsed().as_millis().min(1 << 40) as i64;
+    if ms >= SLOW_MS {
+        haste_core::log::warn(
+            "tui",
+            "slow_effect",
+            &[
+                haste_core::log::id("effect", &label),
+                haste_core::log::n("ms", ms),
+            ],
+        );
+    }
+    quit
+}
+
+fn run_effect_inner(app: &mut App, client: &Client, effect: Effect) -> bool {
     // opening or reloading a thread, loading older messages or copying text change none of the
     // lists, so they do not ask the daemon for all of them again (over a slow link that is the
     // difference between a thread opening at once and seconds later)
@@ -1336,49 +1440,16 @@ fn run_effect(app: &mut App, client: &Client, effect: Effect) -> bool {
             acknowledge_stale,
             recipients_digest,
         } => {
-            haste_core::log::info(
-                "tui",
-                "send_requested",
-                &[haste_core::log::id("proposal", &id)],
+            // the main loop sends in the background (see `send_worker`); this runs it here
+            let done = do_send(
+                client,
+                SendJob {
+                    id,
+                    acknowledge_stale,
+                    recipients_digest,
+                },
             );
-            let sent_at = std::time::Instant::now();
-            let reply = client.call(RequestBody::Send {
-                proposal_id: id.clone(),
-                acknowledge_stale,
-                recipients_digest,
-            });
-            let send_ms = sent_at.elapsed().as_millis().min(1 << 40) as i64;
-            let changed = matches!(&reply, Ok(Response::Error { error }) if error.message == "recipients_changed");
-            let outcome = match &reply {
-                Ok(Response::Error { .. }) => "refused",
-                Ok(_) => "accepted",
-                Err(_) => "no_answer",
-            };
-            haste_core::log::info(
-                "tui",
-                "send_answered",
-                &[
-                    haste_core::log::id("proposal", &id),
-                    haste_core::log::l("outcome", outcome),
-                    haste_core::log::n("send_ms", send_ms),
-                ],
-            );
-            app.status = match describe(reply) {
-                Ok(()) => "sent".into(),
-                Err(_) if changed => {
-                    // The recipients differ from what was confirmed: nothing was sent. Reload the
-                    // preview so the human sees the new list and decides again.
-                    if let Ok(Response::SendPreview { preview }) =
-                        client.call(RequestBody::SendPreview {
-                            proposal_id: id.clone(),
-                        })
-                    {
-                        app.show_confirmed_send_preview(&id, preview);
-                    }
-                    "the recipients changed; nothing was sent, check the new list".into()
-                }
-                Err(e) => e,
-            };
+            finish_send(app, client, done);
         }
     }
     if !changes_no_list {
@@ -1793,6 +1864,7 @@ fn main() -> io::Result<()> {
     let (settings, warning) =
         haste_tui::settings::Settings::load(&haste_tui::settings::Settings::path());
     app.settings = settings;
+    haste_tui::theme::set_transparent(app.settings.ui.transparent);
     if let Some(w) = warning {
         app.status = format!("config ignored: {w}");
     }
@@ -1810,6 +1882,7 @@ fn main() -> io::Result<()> {
     let mut last_logs = Instant::now() - LOGS_EVERY;
     let (archive_jobs, archive_done) = archive_worker(client.clone());
     let (react_jobs, react_done) = react_worker(client.clone());
+    let (send_jobs, send_done) = send_worker(client.clone());
     let (rewrite_jobs, rewrite_done) = rewrite_worker(client.clone());
     app.ai_prefill = true;
     let mut last_ai_poll = Instant::now();
@@ -1834,11 +1907,18 @@ fn main() -> io::Result<()> {
                         app.view = haste_tui::app::View::Today;
                         continue;
                     }
+                    let workdir = app.settings.claude.workdir_path();
+                    let secrets = app.settings.claude.secrets_path();
+                    if let Err(e) = haste_tui::claude::prepare(&workdir, &secrets) {
+                        app.status = format!("cannot prepare {}: {e}", workdir.display());
+                        app.view = haste_tui::app::View::Today;
+                        continue;
+                    }
                     match haste_tui::claude::Panel::spawn(
                         &program,
                         &args,
-                        &haste_tui::claude::agent_env(&app.settings.claude.workdir_path()),
-                        &app.settings.claude.workdir_path(),
+                        &haste_tui::claude::agent_env(&workdir, &secrets),
+                        &workdir,
                         rows,
                         cols,
                     ) {
@@ -1860,7 +1940,12 @@ fn main() -> io::Result<()> {
                     }
                 }
             }
+            let drawn = Instant::now();
             let done = terminal.draw(|f| draw(f, &app))?;
+            let draw_ms = drawn.elapsed().as_millis().min(1 << 40) as i64;
+            if draw_ms >= SLOW_MS {
+                haste_core::log::warn("tui", "slow_draw", &[haste_core::log::n("ms", draw_ms)]);
+            }
             // message links become clickable (OSC 8) once the frame is on screen
             let escape = match (&app.reader, &app.mode) {
                 (Some(reader), haste_tui::app::Mode::Read) => haste_tui::ui::link_escape(
@@ -1919,6 +2004,23 @@ fn main() -> io::Result<()> {
                                     .is_err()
                                 {
                                     app.finish_rewrite(Err("the rewrite worker stopped".into()));
+                                }
+                            } else if let Effect::Send {
+                                id,
+                                acknowledge_stale,
+                                recipients_digest,
+                            } = effect
+                            {
+                                app.status = "sending …".into();
+                                if send_jobs
+                                    .send(SendJob {
+                                        id,
+                                        acknowledge_stale,
+                                        recipients_digest,
+                                    })
+                                    .is_err()
+                                {
+                                    app.status = "not sent: the send worker stopped".into();
                                 }
                             } else if let Effect::React { message_id, key } = effect {
                                 if react_jobs
@@ -1987,6 +2089,10 @@ fn main() -> io::Result<()> {
                     let thread_id = id.clone();
                     run_effect(&mut app, &client, Effect::ReloadThread { thread_id });
                 }
+            }
+            while let Ok(finished) = send_done.try_recv() {
+                finish_send(&mut app, &client, finished);
+                dirty = true;
             }
             while let Ok(finished) = archive_done.try_recv() {
                 let failed = finished.result.is_err();

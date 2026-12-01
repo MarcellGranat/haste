@@ -73,14 +73,32 @@ pub fn channel_colour(source: &str) -> Color {
     }
 }
 
+static TRANSPARENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draw the page without its own background so the terminal's (e.g. a see-through window)
+/// shows. Rows, badges and the selection keep their colours.
+pub fn set_transparent(on: bool) {
+    TRANSPARENT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The background of the page: [`BASE`], or the terminal's own when transparent.
+#[must_use]
+pub fn page_bg() -> Color {
+    if TRANSPARENT.load(std::sync::atomic::Ordering::Relaxed) {
+        Color::Reset
+    } else {
+        BASE
+    }
+}
+
 #[must_use]
 pub fn text() -> Style {
-    Style::new().fg(TEXT).bg(BASE)
+    Style::new().fg(TEXT).bg(page_bg())
 }
 
 #[must_use]
 pub fn muted() -> Style {
-    Style::new().fg(MUTED).bg(BASE)
+    Style::new().fg(MUTED).bg(page_bg())
 }
 
 /// A row colour made lighter: how the selected row differs from the others while it keeps its
@@ -120,7 +138,7 @@ pub fn panel(title: &str) -> Block<'_> {
     Block::new()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(BORDER).bg(BASE))
+        .border_style(Style::new().fg(BORDER).bg(page_bg()))
         .style(text())
         .title_style(Style::new().fg(LAVENDER).add_modifier(Modifier::BOLD))
         .title(title)

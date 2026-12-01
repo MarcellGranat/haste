@@ -85,6 +85,9 @@ fn only_reads(body: &RequestBody) -> bool {
 /// Whether the last connection attempt failed, so an outage is logged once.
 static DAEMON_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// A daemon call slower than this is logged.
+const SLOW_CALL_MS: i64 = 300;
+
 impl Client {
     /// Read the human token and remember the socket location.
     ///
@@ -109,6 +112,22 @@ impl Client {
     /// # Errors
     /// Connection or framing errors, as text.
     pub fn call(&self, body: RequestBody) -> Result<Response, String> {
+        let name = format!("{body:?}");
+        let name = name.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_owned();
+        let started = std::time::Instant::now();
+        let answer = self.call_inner(body);
+        let ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        if ms >= SLOW_CALL_MS {
+            haste_core::log::warn(
+                "tui",
+                "slow_call",
+                &[haste_core::log::id("request", &name), haste_core::log::n("ms", ms)],
+            );
+        }
+        answer
+    }
+
+    fn call_inner(&self, body: RequestBody) -> Result<Response, String> {
         let reads_only = only_reads(&body);
         let request = Request::new(&self.token, body);
         let mut kept = self

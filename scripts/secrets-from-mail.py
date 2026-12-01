@@ -4,7 +4,7 @@
 # ///
 """Fill the EMPTY values of secrets/secrets.yaml from the user's sent mail, on this Mac only.
 
-    haste-gmail-sent --count 150 | uv run scripts/secrets-from-mail.py [haste-home]
+    haste-gmail-sent --count 150 | uv run scripts/secrets-from-mail.py [secrets-folder]
 
 Reads JSON lines ({"from": ..., "text": ...}) on stdin, looks at what the user wrote themselves
 (quoted replies are cut off) and finds phone numbers, IBANs and bank account numbers, tax, TAJ,
@@ -25,7 +25,7 @@ from pathlib import Path
 import yaml
 
 DEFAULT_HOME = Path.home() / "haste-home"
-SECRETS = Path("secrets") / "secrets.yaml"
+SECRETS = Path("secrets.yaml")
 SIGNATURE_LINES = 8
 QUOTE_START = re.compile(
     r"^\s*(>|On .+wrote:|.+ írta:|-{2,}\s*(Original|Eredeti|Forwarded|Továbbított)|"
@@ -183,9 +183,14 @@ def read_mails(stream: "sys.stdin.__class__") -> list[str]:
 
 
 def main() -> None:
-    home = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path(
-        os.environ.get("HASTE_WORKDIR") or DEFAULT_HOME
-    )
+    home = (
+        Path(sys.argv[1])
+        if len(sys.argv) > 1
+        else Path(
+            os.environ.get("HASTE_SECRETS_DIR")
+            or Path(os.environ.get("HASTE_WORKDIR") or DEFAULT_HOME) / "secrets"
+        )
+    ).expanduser()
     mails = read_mails(sys.stdin)
     found = scan(mails)
     filled = fill_file(home / SECRETS, found)

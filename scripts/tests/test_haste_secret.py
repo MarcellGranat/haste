@@ -33,10 +33,13 @@ SECRETS = """\
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    vault = tmp_path / "vault"
+    vault.mkdir()
     (tmp_path / "secrets").mkdir()
     (tmp_path / "secrets" / "secrets.yaml").write_text(SECRETS, encoding="utf-8")
-    monkeypatch.setenv("HASTE_WORKDIR", str(tmp_path))
-    return tmp_path
+    monkeypatch.setenv("HASTE_WORKDIR", str(vault))
+    monkeypatch.setenv("HASTE_SECRETS_DIR", str(tmp_path / "secrets"))
+    return vault
 
 
 def test_fill_writes_the_copy_into_filled_and_prints_no_value(
@@ -46,7 +49,7 @@ def test_fill_writes_the_copy_into_filled_and_prints_no_value(
     doc.parent.mkdir(parents=True)
     doc.write_text("Név: {{secret:name.id_card}}\nTel: {{secret:phone.domestic}}\n", "utf-8")
     assert haste_secret.main(["fill", str(doc)]) == 0
-    out = home / "filled" / "cases" / "form" / "form.md"
+    out = home.parent / "secrets" / "filled" / "cases" / "form" / "form.md"
     assert out.read_text("utf-8") == "Név: Granát Marcell Péter\nTel: 06 30 123 4567\n"
     printed = capsys.readouterr().out
     assert "Granát" not in printed and "06 30" not in printed
@@ -59,7 +62,7 @@ def test_nothing_is_filled_when_an_id_is_unknown_or_has_no_value(home: Path) -> 
     doc.write_text("{{secret:tax_id}} {{secret:nope}} {{secret:name.id_card}}", "utf-8")
     assert haste_secret.main(["check", str(doc)]) == 1
     assert haste_secret.main(["fill", str(doc)]) == 1
-    assert not (home / "filled").exists()
+    assert not (home.parent / "secrets" / "filled").exists()
 
 
 def test_list_shows_state_but_never_values(
@@ -80,14 +83,15 @@ def test_a_docx_with_a_placeholder_split_over_runs_is_filled(home: Path) -> None
         z.writestr("word/document.xml", xml)
     assert haste_secret.main(["check", str(source)]) == 0
     assert haste_secret.main(["fill", str(source)]) == 0
-    with zipfile.ZipFile(home / "filled" / "form.docx") as z:
+    with zipfile.ZipFile(home.parent / "secrets" / "filled" / "form.docx") as z:
         assert "Név: Granát Marcell Péter" in z.read("word/document.xml").decode("utf-8")
-    assert oct(os.stat(home / "filled" / "form.docx").st_mode & 0o777) == "0o600"
+    assert oct(os.stat(home.parent / "secrets" / "filled" / "form.docx").st_mode & 0o777) == "0o600"
 
 
 def test_a_filled_copy_cannot_be_filled_again(home: Path) -> None:
-    (home / "filled").mkdir()
-    copy = home / "filled" / "x.md"
+    filled = home.parent / "secrets" / "filled"
+    filled.mkdir()
+    copy = filled / "x.md"
     copy.write_text("{{secret:name.id_card}}", "utf-8")
     with pytest.raises(SystemExit):
         haste_secret.main(["fill", str(copy)])

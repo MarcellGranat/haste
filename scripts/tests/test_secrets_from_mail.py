@@ -77,8 +77,7 @@ def test_quoted_replies_are_cut_and_the_signature_phone_wins() -> None:
 def test_only_empty_values_are_filled_and_nothing_is_printed(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    (tmp_path / "secrets").mkdir()
-    secrets = tmp_path / "secrets" / "secrets.yaml"
+    secrets = tmp_path / "secrets.yaml"
     secrets.write_text(YAML, "utf-8")
     mails = "\n".join(json.dumps({"from": "x", "text": t}) for t in (MAIL_1, MAIL_2))
     monkeypatch.setattr("sys.stdin", io.StringIO(mails))

@@ -264,6 +264,11 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX ai_results_created ON ai_results (created_at);
     ",
+    // The thread list asks for the newest message of every thread (and the newest incoming
+    // one); without this index each of those lookups scanned all messages.
+    "
+    CREATE INDEX messages_thread_sent ON messages (thread_id, sent_at DESC, id DESC);
+    ",
 ];
 
 /// Highest schema version this binary understands.

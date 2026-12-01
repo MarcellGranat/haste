@@ -355,8 +355,15 @@ fn draw_compose(frame: &mut Frame<'_>, app: &App, area: Rect, docked: bool) {
         let scroll = u16::try_from(top).unwrap_or(0);
         frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), text_area);
         if focused && c.picker.is_none() {
+            // columns, not characters: an emoji or a wide letter is two cells wide
+            let before: String = f
+                .area
+                .lines()
+                .get(f.area.row)
+                .map(|l| l.chars().take(f.area.col).collect())
+                .unwrap_or_default();
             let x = text_area.x
-                + u16::try_from(f.area.col)
+                + u16::try_from(inbox::width(&inbox::sanitize(&before)))
                     .unwrap_or(0)
                     .min(text_area.width.saturating_sub(1));
             let y = text_area.y + u16::try_from(f.area.row - top).unwrap_or(0);
@@ -476,7 +483,7 @@ fn draw_compose(frame: &mut Frame<'_>, app: &App, area: Rect, docked: bool) {
             &mut st,
         );
         frame.set_cursor_position((
-            q.x + 2 + u16::try_from(picker.query.chars().count()).unwrap_or(0),
+            q.x + 2 + u16::try_from(inbox::width(&picker.query)).unwrap_or(0),
             q.y,
         ));
     }
@@ -689,7 +696,7 @@ fn draw_attachments(frame: &mut Frame<'_>, app: &App, area: Rect) {
             &mut pst,
         );
         frame.set_cursor_position((
-            q.x + 2 + u16::try_from(picker.query.chars().count()).unwrap_or(0),
+            q.x + 2 + u16::try_from(inbox::width(&picker.query)).unwrap_or(0),
             q.y,
         ));
     }
@@ -819,7 +826,7 @@ fn draw_labels(frame: &mut Frame<'_>, app: &App, area: Rect) {
         &mut st,
     );
     frame.set_cursor_position((
-        q.x + 2 + u16::try_from(p.input.chars().count()).unwrap_or(0),
+        q.x + 2 + u16::try_from(inbox::width(&p.input)).unwrap_or(0),
         q.y,
     ));
 }
@@ -4151,6 +4158,23 @@ mod tests {
                 .any(|c| c.fg == crate::theme::REPLY && c.symbol() == "╭"),
             "the reply box has its own colour"
         );
+    }
+
+    #[test]
+    fn the_cursor_after_an_emoji_sits_two_cells_further() {
+        let mut app = App::new();
+        app.set_threads(vec![]);
+        app.compose = Some(Box::new(crate::compose::Compose::reply("t1", "Plan")));
+        app.mode = crate::app::Mode::Compose;
+        app.handle_key(Key::Char('a'));
+        let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let plain = terminal.get_cursor_position().unwrap();
+        app.handle_key(Key::Char('\u{1F680}'));
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let after = terminal.get_cursor_position().unwrap();
+        assert_eq!(after.y, plain.y);
+        assert_eq!(after.x, plain.x + 2, "the emoji takes two columns");
     }
 
     #[test]

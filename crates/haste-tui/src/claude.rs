@@ -30,10 +30,11 @@ const READ_CHUNK: usize = 8192;
 /// Google Calendar. Editing a reminder or an event (`haste reminder complete`, `haste event
 /// update`), other commands, file edits (except in `cases/`, the agent's own area) and anything
 /// outside the work folder ask first.
-const ALLOWED_TOOLS: [&str; 21] = [
+const ALLOWED_TOOLS: [&str; 22] = [
     "Bash(haste thread:*)",
     "Bash(haste reminder list:*)",
     "Bash(haste event list:*)",
+    "Bash(haste proposal status:*)",
     "Bash(haste draft:*)",
     "Bash(haste reminder create:*)",
     "Bash(haste event create:*)",
@@ -214,7 +215,7 @@ pub fn token_path(base: &Path) -> PathBuf {
 /// The environment of the panel: it is the `claude` agent, and the `haste` it finds first on the
 /// path is the agent build. The human token is never named.
 #[must_use]
-pub fn agent_env(workdir: &Path) -> Vec<(String, String)> {
+pub fn agent_env(workdir: &Path, secrets_dir: &Path) -> Vec<(String, String)> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -229,6 +230,10 @@ pub fn agent_env(workdir: &Path) -> Vec<(String, String)> {
         (
             "HASTE_WORKDIR".to_string(),
             workdir.to_string_lossy().into_owned(),
+        ),
+        (
+            "HASTE_SECRETS_DIR".to_string(),
+            secrets_dir.to_string_lossy().into_owned(),
         ),
         ("PATH".to_string(), path.to_string_lossy().into_owned()),
     ];
@@ -285,14 +290,31 @@ pub fn ensure_agent(client: &crate::client::Client, base: &Path) -> io::Result<(
 ///
 /// # Errors
 /// The folder or a file cannot be created.
-pub fn prepare(workdir: &Path) -> io::Result<()> {
-    crate::vault::ensure(workdir)
+pub fn prepare(workdir: &Path, secrets_dir: &Path) -> io::Result<()> {
+    crate::vault::ensure(workdir, secrets_dir)
+}
+
+/// A path as a Claude Code permission rule: `~/…` under the home folder, `//…` elsewhere.
+#[must_use]
+pub fn path_rule(path: &Path) -> String {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => format!("/{}", path.display()),
+    }
 }
 
 /// The command line: the program, the cheap model, manual mode and the commands allowed in advance.
 #[must_use]
 pub fn launch(settings: &ClaudeSettings) -> (String, Vec<String>) {
     let program = std::env::var("HASTE_CLAUDE_COMMAND").unwrap_or_else(|_| PROGRAM.to_string());
+    // the secrets folder is outside the work folder: closed by its own path as well
+    let secrets = path_rule(&settings.secrets_path());
+    let mut denied: Vec<String> = DENIED_TOOLS.iter().map(|t| (*t).to_string()).collect();
+    denied.push(format!("Read({secrets}/**)"));
+    denied.push(format!("Edit({secrets}/**)"));
     let args = vec![
         "--model".to_string(),
         settings.model.clone(),
@@ -301,7 +323,7 @@ pub fn launch(settings: &ClaudeSettings) -> (String, Vec<String>) {
         "--allowedTools".to_string(),
         ALLOWED_TOOLS.join(","),
         "--disallowedTools".to_string(),
-        DENIED_TOOLS.join(","),
+        denied.join(","),
     ];
     (program, args)
 }
@@ -316,7 +338,6 @@ impl Panel {
         rows: u16,
         cols: u16,
     ) -> io::Result<Self> {
-        prepare(cwd)?;
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows,
@@ -532,9 +553,10 @@ mod tests {
 
     #[test]
     fn the_panel_runs_as_the_claude_agent_with_the_agent_build_first_on_the_path() {
-        let env = agent_env(Path::new("/w"));
+        let env = agent_env(Path::new("/w"), Path::new("/s"));
         assert!(env.contains(&("HASTE_AGENT".to_string(), "claude".to_string())));
         assert!(env.contains(&("HASTE_WORKDIR".to_string(), "/w".to_string())));
+        assert!(env.contains(&("HASTE_SECRETS_DIR".to_string(), "/s".to_string())));
         let path = &env.iter().find(|(k, _)| k == "PATH").unwrap().1;
         assert!(path.contains(".haste-agent/bin"));
         assert!(env.contains(&("DISABLE_TELEMETRY".to_string(), "1".to_string())));
@@ -554,8 +576,18 @@ mod tests {
         ] {
             assert!(args[7].contains(want), "{want}");
         }
+        // the secrets folder is closed by its own path too, wherever it is
+        assert!(args[7].contains("Read(~/haste-home/secrets/**)"));
+        assert!(args[7].contains("Edit(~/haste-home/secrets/**)"));
         // the people and the rules still ask before they are edited
         assert!(!args[5].contains("people") && !args[5].contains("Edit,"));
+    }
+
+    #[test]
+    fn a_path_becomes_a_permission_rule() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(path_rule(&home.join("x/y")), "~/x/y");
+        assert_eq!(path_rule(Path::new("/srv/a")), "//srv/a");
     }
 
     #[test]

@@ -243,7 +243,12 @@ mod tests {
     #[test]
     fn the_page_is_transparent_unless_switched_off() {
         assert!(Settings::default().ui.transparent);
-        assert!(!Settings::parse("[ui]\ntransparent = false\n").unwrap().ui.transparent);
+        assert!(
+            !Settings::parse("[ui]\ntransparent = false\n")
+                .unwrap()
+                .ui
+                .transparent
+        );
     }
 
     #[test]

@@ -113,7 +113,11 @@ impl Client {
     /// Connection or framing errors, as text.
     pub fn call(&self, body: RequestBody) -> Result<Response, String> {
         let name = format!("{body:?}");
-        let name = name.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_owned();
+        let name = name
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or("")
+            .to_owned();
         let started = std::time::Instant::now();
         let answer = self.call_inner(body);
         let ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -121,7 +125,10 @@ impl Client {
             haste_core::log::warn(
                 "tui",
                 "slow_call",
-                &[haste_core::log::id("request", &name), haste_core::log::n("ms", ms)],
+                &[
+                    haste_core::log::id("request", &name),
+                    haste_core::log::n("ms", ms),
+                ],
             );
         }
         answer

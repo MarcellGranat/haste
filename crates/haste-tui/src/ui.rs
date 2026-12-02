@@ -9,13 +9,44 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
-use crate::app::{summary, App, Mode, TodayFocus, View};
+use crate::app::{summary, App, Key, Mode, TodayFocus, View};
 use crate::inbox::{self, CHANNELS};
 use crate::theme;
 use haste_core::proposal::ProposalState;
 use haste_proto::ThreadView;
 
+/// What a click on a screen area does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// The same as pressing this key (the header's tabs).
+    Key(Key),
+    /// A list row this many rows from the selected one: negative is above it.
+    Row(isize),
+}
+
+thread_local! {
+    /// The click targets of the frame drawn last, newest (topmost) last.
+    static HITS: std::cell::RefCell<Vec<(Rect, Hit)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn add_hit(rect: Rect, hit: Hit) {
+    HITS.with(|h| h.borrow_mut().push((rect, hit)));
+}
+
+/// The click target under a terminal cell, if any.
+#[must_use]
+pub fn hit_at(x: u16, y: u16) -> Option<Hit> {
+    HITS.with(|h| {
+        h.borrow()
+            .iter()
+            .rev()
+            .find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+            .map(|(_, hit)| *hit)
+    })
+}
+
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
+    HITS.with(|h| h.borrow_mut().clear());
     frame.render_widget(Block::new().style(theme::text()), frame.area());
     // under the emoji keyboard the screen it was opened from stays as it was
     let base = match &app.mode {
@@ -875,6 +906,18 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     ));
     spans.push(tab("7 Logs", app.view == View::Logs));
     spans.push(tab("0 Claude", app.view == View::Claude));
+    // a click on a tab is the key in front of its name
+    let mut x = area.x;
+    for span in &spans {
+        let w = u16::try_from(inbox::width(&span.content)).unwrap_or(0);
+        let mut chars = span.content.trim_start().chars();
+        if let (Some(d), Some(' ')) = (chars.next(), chars.next()) {
+            if d.is_ascii_digit() {
+                add_hit(Rect::new(x, area.y, w, 1), Hit::Key(Key::Char(d)));
+            }
+        }
+        x = x.saturating_add(w);
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)).style(theme::text()), area);
 }
 
@@ -1337,6 +1380,25 @@ fn draw_scrolling(
         rows.saturating_sub(selected_lines.saturating_sub(1)).max(1),
     );
     offset.set(start);
+    // a click on a row moves the selection there (and on the selected row opens it)
+    {
+        let mut y = area.y.saturating_add(1);
+        let bottom = area.bottom().saturating_sub(1);
+        for (i, item) in items.iter().enumerate().skip(start) {
+            let h = u16::try_from(item.height()).unwrap_or(1).max(1);
+            if y >= bottom {
+                break;
+            }
+            let h = h.min(bottom - y);
+            let delta = isize::try_from(i).unwrap_or(0)
+                - isize::try_from(selected.unwrap_or(i)).unwrap_or(0);
+            add_hit(
+                Rect::new(area.x.saturating_add(1), y, area.width.saturating_sub(2), h),
+                Hit::Row(delta),
+            );
+            y = y.saturating_add(h);
+        }
+    }
     let mut state = ListState::default()
         .with_offset(start)
         .with_selected(selected);
@@ -4158,6 +4220,30 @@ mod tests {
                 .any(|c| c.fg == crate::theme::REPLY && c.symbol() == "╭"),
             "the reply box has its own colour"
         );
+    }
+
+    #[test]
+    fn a_click_on_a_header_tab_is_its_number_key() {
+        let mut app = App::new();
+        app.set_threads(vec![]);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let row: String = (0..100)
+            .map(|x| {
+                terminal
+                    .backend()
+                    .buffer()
+                    .cell((x, 0))
+                    .unwrap()
+                    .symbol()
+                    .to_owned()
+            })
+            .collect();
+        let at = u16::try_from(row.find("2 Channels").unwrap()).unwrap();
+        assert_eq!(hit_at(at + 2, 0), Some(Hit::Key(Key::Char('2'))));
+        let at = u16::try_from(row.find("7 Logs").unwrap()).unwrap();
+        assert_eq!(hit_at(at, 0), Some(Hit::Key(Key::Char('7'))));
+        assert_eq!(hit_at(1, 0), None, "the name is not a tab");
     }
 
     #[test]

@@ -1892,6 +1892,10 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::init();
     enhance_keys();
     let mut claude_panel: Option<haste_tui::claude::Panel> = None;
+    // keys a mouse click turned into, handled one per turn like typed ones
+    // the links on the open message as drawn: column, row, width in cells and address
+    let mut mouse_captured = true;
+    let mut queued_keys: std::collections::VecDeque<Key> = std::collections::VecDeque::new();
     let result = (|| -> io::Result<()> {
         loop {
             if app.view == haste_tui::app::View::Claude {
@@ -1946,13 +1950,28 @@ fn main() -> io::Result<()> {
             if draw_ms >= SLOW_MS {
                 haste_core::log::warn("tui", "slow_draw", &[haste_core::log::n("ms", draw_ms)]);
             }
-            // message links become clickable (OSC 8) once the frame is on screen
+            // message links become clickable (OSC 8) once the frame is on screen, and a click of
+            // the mouse on one opens it too (the terminal does not see clicks the TUI captures)
+            let mut links_on_screen = false;
             let escape = match (&app.reader, &app.mode) {
-                (Some(reader), haste_tui::app::Mode::Read) => haste_tui::ui::link_escape(
-                    &haste_tui::ui::link_runs(done.buffer, &reader.links.borrow()),
-                ),
+                (Some(reader), haste_tui::app::Mode::Read) => {
+                    let runs = haste_tui::ui::link_runs(done.buffer, &reader.links.borrow());
+                    links_on_screen = !runs.is_empty();
+                    haste_tui::ui::link_escape(&runs)
+                }
                 _ => String::new(),
             };
+            // the terminal opens a link only when it gets the click: while one is on screen the
+            // TUI lets go of the mouse (the wheel then still scrolls through the terminal)
+            if links_on_screen == mouse_captured {
+                mouse_captured = !links_on_screen;
+                let out = terminal.backend_mut();
+                if mouse_captured {
+                    let _ = crossterm::execute!(out, crossterm::event::EnableMouseCapture);
+                } else {
+                    let _ = crossterm::execute!(out, crossterm::event::DisableMouseCapture);
+                }
+            }
             if !escape.is_empty() {
                 use std::io::Write;
                 let out = terminal.backend_mut();
@@ -1964,7 +1983,8 @@ fn main() -> io::Result<()> {
             } else {
                 POLL
             };
-            if event::poll(poll)? {
+            let mut next_key = queued_keys.pop_front();
+            if next_key.is_none() && event::poll(poll)? {
                 let mut ev = event::read()?;
                 if app.view == haste_tui::app::View::Claude {
                     if let TermEvent::Key(key) = ev {
@@ -1972,11 +1992,21 @@ fn main() -> io::Result<()> {
                     }
                     ev = TermEvent::FocusGained;
                 }
-                if let TermEvent::Key(key) = ev {
-                    if key.kind == KeyEventKind::Press {
-                        if let Some(effect) =
-                            map_key(key.code, key.modifiers).and_then(|k| app.handle_key(k))
-                        {
+                match ev {
+                    TermEvent::Key(key) if key.kind == KeyEventKind::Press => {
+                        next_key = map_key(key.code, key.modifiers);
+                    }
+                    TermEvent::Mouse(mouse) => {
+                        queued_keys.extend(mouse_keys(&app, mouse));
+                        next_key = queued_keys.pop_front();
+                    }
+                    _ => {}
+                }
+            }
+            {
+                {
+                    {
+                        if let Some(effect) = next_key.and_then(|k| app.handle_key(k)) {
                             if let Effect::ExternalEdit { text } = effect {
                                 edit_external(&mut terminal, &mut app, &text);
                             } else if let Effect::Reply { thread_id } = effect {
@@ -2120,8 +2150,42 @@ fn main() -> io::Result<()> {
     result
 }
 
+/// What the mouse does, as the keys it stands for: the wheel moves the selection, a click on a
+/// header tab opens it, a click on a list row selects it and a second click on it opens it.
+/// Only on the plain screens: over a form or a popup a click does nothing.
+fn mouse_keys(app: &App, mouse: crossterm::event::MouseEvent) -> Vec<Key> {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    if app.view == haste_tui::app::View::Claude {
+        return Vec::new();
+    }
+    match mouse.kind {
+        MouseEventKind::ScrollDown => vec![Key::Down],
+        MouseEventKind::ScrollUp => vec![Key::Up],
+        MouseEventKind::Down(MouseButton::Left) => {
+            use haste_tui::app::Mode;
+            // the header tabs work in an open thread too (the number keys do); the rows only on
+            // the plain list
+            match haste_tui::ui::hit_at(mouse.column, mouse.row) {
+                Some(haste_tui::ui::Hit::Key(k))
+                    if matches!(app.mode, Mode::Normal | Mode::Read) =>
+                {
+                    vec![k]
+                }
+                Some(haste_tui::ui::Hit::Row(0)) if app.mode == Mode::Normal => vec![Key::Enter],
+                Some(haste_tui::ui::Hit::Row(d)) if app.mode == Mode::Normal => {
+                    let key = if d < 0 { Key::Up } else { Key::Down };
+                    vec![key; d.unsigned_abs()]
+                }
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Ask the terminal to report Ctrl-Enter and the like apart from plain Enter, where it can.
 fn enhance_keys() {
+    let _ = crossterm::execute!(io::stdout(), crossterm::event::EnableMouseCapture);
     use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
     use std::sync::atomic::Ordering;
     if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
@@ -2136,6 +2200,7 @@ fn enhance_keys() {
 static KEYS_ENHANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn restore_keys() {
+    let _ = crossterm::execute!(io::stdout(), crossterm::event::DisableMouseCapture);
     if KEYS_ENHANCED.swap(false, std::sync::atomic::Ordering::Relaxed) {
         let _ = crossterm::execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
     }
